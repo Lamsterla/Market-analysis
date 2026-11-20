@@ -11,8 +11,12 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/includes/functions.php';
 
-// Record daily portfolio snapshot
-record_daily_portfolio_snapshot();
+// Protect page from unauthenticated access
+auth_require_login();
+$userId = get_current_user_id();
+
+// Record daily portfolio snapshot for this user
+record_daily_portfolio_snapshot($userId);
 
 // Determine date range filter
 $filterRange = trim($_GET['range'] ?? 'ALL');
@@ -49,9 +53,9 @@ $snapshots = [];
 $errorMessage = null;
 
 try {
-    $summary = get_portfolio_analysis_summary($dateFilter);
-    $stocks = get_all_traded_and_held_stocks_analysis($dateFilter);
-    $snapshots = get_portfolio_snapshots(30);
+    $summary = get_portfolio_analysis_summary($dateFilter, $userId);
+    $stocks = get_all_traded_and_held_stocks_analysis($dateFilter, $userId);
+    $snapshots = get_portfolio_snapshots(30, $userId);
 } catch (Throwable $e) {
     $errorMessage = 'Unable to load analysis data: ' . $e->getMessage();
 }

@@ -8,6 +8,9 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/includes/functions.php';
 
+// Protect portfolio from unauthenticated access
+auth_require_login();
+
 $flashMessage = null;
 $flashType = 'info';
 

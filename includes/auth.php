@@ -918,7 +918,14 @@ function auth_is_logged_in(): bool {
  */
 function get_current_user_id(): int {
     auth_start_session();
-    return (int)($_SESSION['user_id'] ?? 1);
+    if (!empty($_SESSION['user_id'])) {
+        return (int)$_SESSION['user_id'];
+    }
+    // In CLI test scripts, fallback to 1 if no session is set
+    if (php_sapi_name() === 'cli') {
+        return 1;
+    }
+    return 0;
 }
 
 /**

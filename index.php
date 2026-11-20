@@ -8,6 +8,9 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/includes/functions.php';
 
+// Protect dashboard from unauthenticated access
+auth_require_login();
+
 // Handle Reset Simulation Action
 $flashMessage = null;
 $flashType = 'info';

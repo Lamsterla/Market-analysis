@@ -8,6 +8,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../includes/functions.php';
 
+$userId = function_exists('get_current_user_id') ? get_current_user_id() : 1;
 $action = trim($_GET['action'] ?? 'history');
 
 // 1. CSV Export Action (Streams file download)
@@ -39,7 +40,7 @@ if ($action === 'export_csv') {
         $dateFilter['label'] = 'All Time';
     }
 
-    export_stock_analysis_csv($dateFilter);
+    export_stock_analysis_csv($dateFilter, $userId);
     exit;
 }
 
@@ -100,8 +101,8 @@ try {
             $dateFilter['label'] = 'Custom';
         }
 
-        $summary = get_portfolio_analysis_summary($dateFilter);
-        $snapshots = get_portfolio_snapshots(30);
+        $summary = get_portfolio_analysis_summary($dateFilter, $userId);
+        $snapshots = get_portfolio_snapshots(30, $userId);
 
         echo json_encode([
             'success'   => true,

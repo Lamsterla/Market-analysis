@@ -732,16 +732,20 @@ function execute_sell_stock(
 function update_position_stop_loss(
     int $positionId,
     ?float $stopLossPrice = null,
-    ?float $stopLossPercent = null
+    ?float $stopLossPercent = null,
+    ?int $userId = null
 ): array {
+    if ($userId === null) {
+        $userId = function_exists('get_current_user_id') ? get_current_user_id() : 1;
+    }
     $pdo = get_db_connection();
 
-    $stmt = $pdo->prepare("SELECT * FROM positions WHERE id = :id");
-    $stmt->execute(['id' => $positionId]);
+    $stmt = $pdo->prepare("SELECT * FROM positions WHERE id = :id AND user_id = :uid");
+    $stmt->execute(['id' => $positionId, 'uid' => $userId]);
     $pos = $stmt->fetch();
 
     if (!$pos) {
-        return ['success' => false, 'error' => 'Position not found.'];
+        return ['success' => false, 'error' => 'Position not found or unauthorized.'];
     }
 
     $avgPrice = (float)$pos['average_buy_price'];
@@ -820,13 +824,15 @@ function evaluate_stop_losses(array $customQuotes = [], bool $forceMock = false)
 
         // Trigger condition: Market price reached or fallen below stop-loss price
         if ($currentPrice <= $slPrice) {
-            // Execute automated sale
+            // Execute automated sale for THIS specific position's owner
+            $posUserId = (int)($pos['user_id'] ?? 1);
             $sellResult = execute_sell_stock(
                 $sym,
                 $heldQty,
                 'STOP_LOSS_TRIGGERED',
                 $currentPrice,
-                $forceMock
+                $forceMock,
+                $posUserId
             );
 
             if ($sellResult['success']) {
@@ -1129,12 +1135,19 @@ function record_daily_portfolio_snapshot(?int $userId = null): void {
 /**
  * Get historical portfolio snapshots for equity-over-time chart
  */
-function get_portfolio_snapshots(int $limit = 30): array {
+function get_portfolio_snapshots(int $limit = 30, ?int $userId = null): array {
+    if ($userId === null) {
+        $userId = function_exists('get_current_user_id') ? get_current_user_id() : 1;
+    }
+    if ($userId <= 0) {
+        return [];
+    }
     try {
         $pdo = get_db_connection();
         ensure_portfolio_snapshots_table($pdo);
 
-        $stmt = $pdo->prepare("SELECT * FROM portfolio_snapshots ORDER BY snapshot_date ASC LIMIT :lim");
+        $stmt = $pdo->prepare("SELECT * FROM portfolio_snapshots WHERE user_id = :uid ORDER BY snapshot_date ASC LIMIT :lim");
+        $stmt->bindValue(':uid', $userId, PDO::PARAM_INT);
         $stmt->bindValue(':lim', $limit, PDO::PARAM_INT);
         $stmt->execute();
         $rows = $stmt->fetchAll();
@@ -1144,9 +1157,9 @@ function get_portfolio_snapshots(int $limit = 30): array {
         }
 
         // If no recorded snapshots exist yet, record today's snapshot and return it
-        record_daily_portfolio_snapshot();
-        $stmt = $pdo->prepare("SELECT * FROM portfolio_snapshots ORDER BY snapshot_date ASC");
-        $stmt->execute();
+        record_daily_portfolio_snapshot($userId);
+        $stmt = $pdo->prepare("SELECT * FROM portfolio_snapshots WHERE user_id = :uid ORDER BY snapshot_date ASC");
+        $stmt->execute(['uid' => $userId]);
         return $stmt->fetchAll() ?: [];
     } catch (Throwable $e) {
         return [];
@@ -1211,18 +1224,25 @@ function get_stock_history_and_indicators(string $symbol, string $period = '30d'
 /**
  * Get Comprehensive Stock Analysis Data for all held and previously traded stocks
  */
-function get_all_traded_and_held_stocks_analysis(array $dateFilter = []): array {
+function get_all_traded_and_held_stocks_analysis(array $dateFilter = [], ?int $userId = null): array {
+    if ($userId === null) {
+        $userId = function_exists('get_current_user_id') ? get_current_user_id() : 1;
+    }
+    if ($userId <= 0) {
+        return [];
+    }
     $pdo = get_db_connection();
 
-    // 1. Fetch currently open positions
-    $positionsStmt = $pdo->query("SELECT * FROM positions ORDER BY symbol ASC");
+    // 1. Fetch currently open positions for THIS user
+    $positionsStmt = $pdo->prepare("SELECT * FROM positions WHERE user_id = :uid ORDER BY symbol ASC");
+    $positionsStmt->execute(['uid' => $userId]);
     $positionsList = $positionsStmt->fetchAll();
     $openPositionsBySymbol = [];
     foreach ($positionsList as $p) {
         $openPositionsBySymbol[$p['symbol']] = $p;
     }
 
-    // 2. Fetch trade history statistics per symbol with optional date filter
+    // 2. Fetch trade history statistics per symbol with optional date filter for THIS user
     $tradeSql = "SELECT 
                     symbol,
                     MAX(company_name) as company_name,
@@ -1236,9 +1256,9 @@ function get_all_traded_and_held_stocks_analysis(array $dateFilter = []): array 
                     SUM(CASE WHEN trade_type = 'SELL' AND realised_pnl > 0 THEN 1 ELSE 0 END) as win_trades,
                     SUM(CASE WHEN trade_type = 'SELL' AND realised_pnl < 0 THEN 1 ELSE 0 END) as loss_trades,
                     MAX(created_at) as last_trade_time
-                FROM trades WHERE 1=1";
+                FROM trades WHERE user_id = :uid";
 
-    $params = [];
+    $params = ['uid' => $userId];
     if (!empty($dateFilter['start'])) {
         $tradeSql .= " AND created_at >= :start_date";
         $params['start_date'] = $dateFilter['start'];
@@ -1373,9 +1393,12 @@ function get_all_traded_and_held_stocks_analysis(array $dateFilter = []): array 
 /**
  * Get Comprehensive Stock Analysis Portfolio Summary with date filtering
  */
-function get_portfolio_analysis_summary(array $dateFilter = []): array {
-    $account = get_account_balance();
-    $positions = get_open_positions();
+function get_portfolio_analysis_summary(array $dateFilter = [], ?int $userId = null): array {
+    if ($userId === null) {
+        $userId = function_exists('get_current_user_id') ? get_current_user_id() : 1;
+    }
+    $account = get_account_balance($userId);
+    $positions = get_open_positions($userId);
     $currency = $account['currency'];
 
     $availableCash = (float)$account['balance'];
@@ -1394,7 +1417,7 @@ function get_portfolio_analysis_summary(array $dateFilter = []): array {
     // Current Portfolio Equity = Available Virtual Cash + Current Market Value of Open Positions
     $currentEquity = round($availableCash + $totalMarketValue, 2);
 
-    // Realised P&L and Completed Trades Statistics from Trades table
+    // Realised P&L and Completed Trades Statistics from Trades table for THIS user
     $pdo = get_db_connection();
     $tradeSql = "SELECT 
                     COUNT(*) as total_trades,
@@ -1402,9 +1425,9 @@ function get_portfolio_analysis_summary(array $dateFilter = []): array {
                     SUM(CASE WHEN trade_type = 'SELL' AND realised_pnl > 0 THEN 1 ELSE 0 END) as profitable_trades,
                     SUM(CASE WHEN trade_type = 'SELL' AND realised_pnl < 0 THEN 1 ELSE 0 END) as losing_trades,
                     COALESCE(SUM(CASE WHEN trade_type = 'SELL' THEN realised_pnl ELSE 0 END), 0) as total_realised_pnl
-                FROM trades WHERE 1=1";
+                FROM trades WHERE user_id = :uid";
 
-    $params = [];
+    $params = ['uid' => $userId];
     if (!empty($dateFilter['start'])) {
         $tradeSql .= " AND created_at >= :start_date";
         $params['start_date'] = $dateFilter['start'];
@@ -1432,8 +1455,8 @@ function get_portfolio_analysis_summary(array $dateFilter = []): array {
     // Win Rate = (profitable trades / completed trades) * 100
     $winRatePct = $completedTradesCount > 0 ? round(($profitableTradesCount / $completedTradesCount) * 100, 1) : null;
 
-    // Best and Worst performing stock calculation
-    $stocksAnalysis = get_all_traded_and_held_stocks_analysis($dateFilter);
+    // Best and Worst performing stock calculation for THIS user
+    $stocksAnalysis = get_all_traded_and_held_stocks_analysis($dateFilter, $userId);
     $bestStock = null;
     $worstStock = null;
 
@@ -1497,9 +1520,12 @@ function get_portfolio_analysis_summary(array $dateFilter = []): array {
 /**
  * Generate CSV export of Stock Analysis and Portfolio Summary
  */
-function export_stock_analysis_csv(array $dateFilter = []): void {
-    $summary = get_portfolio_analysis_summary($dateFilter);
-    $stocks = get_all_traded_and_held_stocks_analysis($dateFilter);
+function export_stock_analysis_csv(array $dateFilter = [], ?int $userId = null): void {
+    if ($userId === null) {
+        $userId = function_exists('get_current_user_id') ? get_current_user_id() : 1;
+    }
+    $summary = get_portfolio_analysis_summary($dateFilter, $userId);
+    $stocks = get_all_traded_and_held_stocks_analysis($dateFilter, $userId);
     $curr = $summary['currency'];
 
     $filename = 'stock_analysis_report_' . date('Ymd_His') . '.csv';

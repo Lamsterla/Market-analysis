@@ -8,6 +8,10 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/includes/functions.php';
 
+// Protect page and ensure active user session
+auth_require_login();
+$userId = get_current_user_id();
+
 $trades = [];
 $stats = [
     'total_trades' => 0,
@@ -25,8 +29,8 @@ $filterType = in_array($filterType, ['BUY', 'SELL', 'STOP_LOSS']) ? $filterType 
 try {
     $pdo = get_db_connection();
 
-    $sql = "SELECT * FROM trades WHERE 1=1";
-    $params = [];
+    $sql = "SELECT * FROM trades WHERE user_id = :uid";
+    $params = ['uid' => $userId];
 
     if ($filterType === 'BUY') {
         $sql .= " AND trade_type = 'BUY'";
@@ -42,15 +46,17 @@ try {
     $stmt->execute($params);
     $trades = $stmt->fetchAll();
 
-    // Calculate totals
-    $totStmt = $pdo->query("
+    // Calculate totals for THIS authenticated user only
+    $totStmt = $pdo->prepare("
         SELECT 
             COUNT(*) as total_trades,
             COALESCE(SUM(CASE WHEN trade_type = 'BUY' THEN total_amount ELSE 0 END), 0) as total_bought,
             COALESCE(SUM(CASE WHEN trade_type = 'SELL' THEN total_amount ELSE 0 END), 0) as total_sold,
             COALESCE(SUM(CASE WHEN trade_type = 'SELL' THEN realised_pnl ELSE 0 END), 0) as lifetime_pnl
         FROM trades
+        WHERE user_id = :uid
     ");
+    $totStmt->execute(['uid' => $userId]);
     $stats = $totStmt->fetch() ?: $stats;
 } catch (Throwable $e) {
     $flashMessage = 'Database connection notice: ' . $e->getMessage();
