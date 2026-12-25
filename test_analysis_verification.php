@@ -106,16 +106,23 @@ verify("4. Automatic stop-loss logic evaluates properly", function() {
     return true;
 });
 
-// 5. The new Stock Analysis page opens correctly
-verify("5. New Stock Analysis page opens and renders valid HTML", function() {
+// 5. Reorganised Portfolio and Stock Analysis pages render properly without duplication
+verify("5. Portfolio & Stock Analysis pages render cleanly without duplication", function() {
+    ob_start();
+    include __DIR__ . '/portfolio.php';
+    $portHtml = ob_get_clean();
+    if (!str_contains($portHtml, 'Overall Portfolio Summary') || !str_contains($portHtml, 'Portfolio Equity Over Time') || !str_contains($portHtml, 'Holdings Ranked by Unrealised Return')) {
+        return "Portfolio HTML missing moved Summary or Equity Growth sections";
+    }
+
     ob_start();
     include __DIR__ . '/stock_analysis.php';
     $html = ob_get_clean();
-    if (!str_contains($html, 'Stock Analysis &amp; Performance') || !str_contains($html, 'Individual Stock Analysis')) {
-        return "Stock analysis HTML missing key sections";
+    if (!str_contains($html, 'Stock Analysis &amp; Market Research') || !str_contains($html, 'saHistoryChart') || !str_contains($html, 'AI STOCK VERDICT')) {
+        return "Stock analysis HTML missing research components";
     }
-    if (!str_contains($html, 'stockHistoryChart') || !str_contains($html, 'stockOutlookSection')) {
-        return "Stock analysis detail components missing";
+    if (str_contains($html, 'Overall Portfolio Summary') || str_contains($html, 'Portfolio Equity Over Time')) {
+        return "Stock Analysis still contains duplicate Portfolio Summary or Equity Growth sections";
     }
     return true;
 });

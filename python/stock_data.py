@@ -607,20 +607,526 @@ def fetch_fx_rate(base_currency: str, target_currency: str = "INR") -> dict:
         return {"success": False, "base": base, "target": target, "error": str(e)}
 
 
+def _safe_float(val, divisor: float = 1.0):
+    """Safely convert numeric/pandas values to rounded float or None."""
+    try:
+        import math
+        if val is None:
+            return None
+        f = float(val)
+        if math.isnan(f) or math.isinf(f):
+            return None
+        return round(f / divisor, 4 if abs(f / divisor) < 10 else 2)
+    except Exception:
+        return None
+
+
+def search_tickers(query: str) -> dict:
+    """Search Yahoo Finance equities by company name or ticker symbol."""
+    q = (query or "").strip()
+    if not q:
+        return {"success": False, "error": "Please enter a company name or stock symbol."}
+
+    try:
+        import yfinance as yf
+        results = []
+        seen = set()
+
+        if hasattr(yf, "Search"):
+            try:
+                sr = yf.Search(q, max_results=10)
+                for item in (getattr(sr, "quotes", None) or []):
+                    sym = (item.get("symbol") or "").strip().upper()
+                    qtype = (item.get("quoteType") or "").upper()
+                    if not sym or sym in seen:
+                        continue
+                    if qtype and qtype not in ("EQUITY", "ETF"):
+                        continue
+                    seen.add(sym)
+                    results.append({
+                        "symbol": sym,
+                        "name": item.get("shortname") or item.get("longname") or sym,
+                        "exchange": item.get("exchDisp") or item.get("exchange") or "",
+                        "type": qtype or "EQUITY",
+                        "sector": item.get("sector") or "",
+                        "industry": item.get("industry") or ""
+                    })
+            except Exception:
+                pass
+
+        # Fallback: direct ticker validation if user typed exact symbol not returned by Search
+        if not results and " " not in q:
+            sym_try = q.upper()
+            try:
+                tk = yf.Ticker(sym_try)
+                inf = tk.info or {}
+                if inf.get("shortName") or inf.get("regularMarketPrice") or inf.get("currentPrice"):
+                    results.append({
+                        "symbol": sym_try,
+                        "name": inf.get("shortName") or inf.get("longName") or sym_try,
+                        "exchange": inf.get("exchange") or "",
+                        "type": inf.get("quoteType") or "EQUITY",
+                        "sector": inf.get("sector") or "",
+                        "industry": inf.get("industry") or ""
+                    })
+            except Exception:
+                pass
+
+        if not results:
+            return {
+                "success": False,
+                "query": q,
+                "results": [],
+                "error": f"No matching stocks found for '{q}'. Try a ticker like NVDA, MSFT, AAPL, RELIANCE.NS, or TCS.NS."
+            }
+
+        return {"success": True, "query": q, "results": results}
+    except Exception as e:
+        return {"success": False, "query": q, "results": [], "error": str(e)}
+
+
+def fetch_news_for_symbol(symbol: str, company_name: str = "") -> list:
+    """Fetch real recent news items from Yahoo Finance Search and RSS feeds. Never fabricates news."""
+    items = []
+    seen_links = set()
+
+    # Source 1: yfinance Search news
+    try:
+        import yfinance as yf
+        if hasattr(yf, "Search"):
+            sr = yf.Search(symbol, news_count=8)
+            for n in (getattr(sr, "news", None) or []):
+                title = (n.get("title") or "").strip()
+                link = (n.get("link") or "").strip()
+                if not title or not link or link in seen_links:
+                    continue
+                seen_links.add(link)
+                pub_ts = n.get("providerPublishTime")
+                pub_str = ""
+                if pub_ts:
+                    try:
+                        pub_str = datetime.fromtimestamp(int(pub_ts), tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                    except Exception:
+                        pub_str = ""
+                items.append({
+                    "title": title,
+                    "summary": (n.get("summary") or "").strip(),
+                    "published_at": pub_str,
+                    "source": (n.get("publisher") or "Yahoo Finance").strip(),
+                    "link": link
+                })
+    except Exception:
+        pass
+
+    # Source 2: Yahoo Finance RSS feed (adds descriptions and fills gaps if Search returned few)
+    if len(items) < 6:
+        try:
+            import urllib.request
+            import urllib.parse
+            import xml.etree.ElementTree as ET
+            import html as html_lib
+            import re
+
+            rss_url = f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={urllib.parse.quote(symbol)}&region=US&lang=en-US"
+            req = urllib.request.Request(rss_url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                xml_bytes = resp.read()
+            root = ET.fromstring(xml_bytes)
+            for item in root.findall(".//item"):
+                if len(items) >= 8:
+                    break
+                title = (item.findtext("title") or "").strip()
+                link = (item.findtext("link") or "").strip()
+                desc = (item.findtext("description") or "").strip()
+                pub = (item.findtext("pubDate") or "").strip()
+                if desc:
+                    desc = html_lib.unescape(re.sub(r"<[^>]+>", "", desc)).strip()
+                    if len(desc) > 220:
+                        desc = desc[:217].rstrip() + "..."
+                if not title or not link:
+                    continue
+                if link in seen_links:
+                    # Enrich summary if missing
+                    for existing in items:
+                        if existing["link"] == link and not existing["summary"] and desc:
+                            existing["summary"] = desc
+                    continue
+                seen_links.add(link)
+                items.append({
+                    "title": title,
+                    "summary": desc,
+                    "published_at": pub,
+                    "source": "Yahoo Finance RSS",
+                    "link": link
+                })
+        except Exception:
+            pass
+
+    return items[:8]
+
+
+def _extract_income_trends(stmt_df, divisor: float = 1.0, is_quarterly: bool = False) -> list:
+    """Extract Revenue & Net Income trends from yfinance income statement DataFrame."""
+    trends = []
+    try:
+        if stmt_df is None or stmt_df.empty:
+            return trends
+        rev_row = None
+        for cand in ("Total Revenue", "Operating Revenue", "Revenue"):
+            if cand in stmt_df.index:
+                rev_row = cand
+                break
+        ni_row = None
+        for cand in ("Net Income", "Net Income Common Stockholders", "Net Income Continuous Operations"):
+            if cand in stmt_df.index:
+                ni_row = cand
+                break
+
+        cols = list(stmt_df.columns)[:4]
+        for col in reversed(cols):
+            period_label = col.strftime("%Y-%m-%d") if hasattr(col, "strftime") else str(col)[:10]
+            if not is_quarterly and hasattr(col, "strftime"):
+                period_label = "FY " + col.strftime("%Y")
+            elif is_quarterly and hasattr(col, "strftime"):
+                q_num = ((col.month - 1) // 3) + 1
+                period_label = f"Q{q_num} {col.strftime('%Y')}"
+
+            rev_val = _safe_float(stmt_df.loc[rev_row, col], divisor) if rev_row else None
+            ni_val = _safe_float(stmt_df.loc[ni_row, col], divisor) if ni_row else None
+            if rev_val is not None or ni_val is not None:
+                trends.append({
+                    "period": period_label,
+                    "revenue": rev_val,
+                    "net_income": ni_val
+                })
+    except Exception:
+        pass
+    return trends
+
+
+def fetch_comprehensive_stock_research(query_or_symbol: str, period: str = "1m") -> dict:
+    """
+    Fetch complete company overview, multi-timeframe price series, full technical indicators
+    (SMA20/50/200, EMA20/50, RSI14, MACD, Bollinger Bands, Historical Volatility),
+    financials & quarterly/annual trends, and real company news for ANY market stock.
+    """
+    import numpy as np
+    import pandas as pd
+
+    try:
+        import yfinance as yf
+    except ImportError:
+        return {"success": False, "error": "Python package 'yfinance' is not installed."}
+
+    raw_q = (query_or_symbol or "").strip()
+    if not raw_q:
+        return {"success": False, "error": "Please enter a company name or ticker symbol."}
+
+    # Resolve symbol: if spaces or lowercase name query, search first
+    sym = raw_q.upper()
+    if " " in raw_q or (not raw_q.isupper() and "." not in raw_q and len(raw_q) > 5):
+        sr = search_tickers(raw_q)
+        if sr.get("success") and sr.get("results"):
+            sym = sr["results"][0]["symbol"]
+    else:
+        # Try direct ticker first; fallback to search if no price/info found
+        try:
+            test_info = yf.Ticker(sym).info or {}
+            if not (test_info.get("shortName") or test_info.get("regularMarketPrice") or test_info.get("currentPrice")):
+                sr = search_tickers(raw_q)
+                if sr.get("success") and sr.get("results"):
+                    sym = sr["results"][0]["symbol"]
+        except Exception:
+            sr = search_tickers(raw_q)
+            if sr.get("success") and sr.get("results"):
+                sym = sr["results"][0]["symbol"]
+
+    try:
+        ticker = yf.Ticker(sym)
+        fast_info = getattr(ticker, "fast_info", None)
+        info = {}
+        try:
+            info = ticker.info or {}
+        except Exception:
+            info = {}
+
+        # Currency detection (same subunit-safe logic, never assumes USD)
+        raw_currency = (fast_info.get("currency", None) if fast_info else None) or info.get("currency")
+        currency, divisor, raw_curr_label = normalize_currency_and_divisor(raw_currency, sym)
+        if not currency:
+            return {"success": False, "symbol": sym, "error": f"Unable to find stock data or currency metadata for '{query_or_symbol}'."}
+
+        # Fetch daily history (2y, or 5y if 5y chart requested) for full SMA200/MACD/BB accuracy
+        p_norm = period.strip().lower()
+        hist_fetch_period = "5y" if p_norm == "5y" else "2y"
+        daily_df = ticker.history(period=hist_fetch_period)
+        if daily_df.empty or "Close" not in daily_df.columns:
+            return {"success": False, "symbol": sym, "error": f"No historical market data available for '{sym}'."}
+
+        if divisor != 1.0:
+            daily_df = daily_df.copy()
+            for col_name in ("Open", "High", "Low", "Close"):
+                if col_name in daily_df.columns:
+                    daily_df[col_name] = daily_df[col_name] / divisor
+
+        close = daily_df["Close"].dropna()
+        total_pts = len(close)
+        if total_pts < 2:
+            return {"success": False, "symbol": sym, "error": f"Insufficient market data for '{sym}'."}
+
+        # Technical Indicators on Daily Close Series
+        sma20_s = close.rolling(window=20, min_periods=20).mean()
+        sma50_s = close.rolling(window=50, min_periods=50).mean()
+        sma200_s = close.rolling(window=200, min_periods=200).mean()
+        ema20_s = close.ewm(span=20, adjust=False).mean()
+        ema50_s = close.ewm(span=50, adjust=False).mean()
+
+        # Bollinger Bands (20-day SMA +/- 2 SD)
+        std20_s = close.rolling(window=20, min_periods=20).std()
+        bb_upper_s = sma20_s + (2.0 * std20_s)
+        bb_lower_s = sma20_s - (2.0 * std20_s)
+
+        # RSI (14)
+        delta = close.diff()
+        gain = delta.clip(lower=0)
+        loss = -1 * delta.clip(upper=0)
+        avg_gain = gain.rolling(window=14, min_periods=14).mean()
+        avg_loss = loss.rolling(window=14, min_periods=14).mean()
+        rs = avg_gain / avg_loss.replace(0, np.nan)
+        rsi_s = 100 - (100 / (1 + rs))
+
+        # MACD (12, 26, 9)
+        ema12_s = close.ewm(span=12, adjust=False).mean()
+        ema26_s = close.ewm(span=26, adjust=False).mean()
+        macd_s = ema12_s - ema26_s
+        macd_signal_s = macd_s.ewm(span=9, adjust=False).mean()
+        macd_hist_s = macd_s - macd_signal_s
+
+        # Historical Volatility (annualized)
+        daily_ret = close.pct_change().dropna()
+        vol_annual = float(daily_ret.std() * np.sqrt(252) * 100) if len(daily_ret) > 2 else None
+
+        # Determine chart data points for the requested timeframe
+        chart_points = []
+        if p_norm == "1d":
+            intraday_df = ticker.history(period="1d", interval="5m")
+            if not intraday_df.empty and "Close" in intraday_df.columns:
+                if divisor != 1.0:
+                    intraday_df = intraday_df.copy()
+                    intraday_df["Close"] = intraday_df["Close"] / divisor
+                for dt, row in intraday_df.iterrows():
+                    dt_str = dt.strftime("%H:%M") if hasattr(dt, "strftime") else str(dt)[11:16]
+                    chart_points.append({
+                        "date": dt_str,
+                        "close": round(float(row["Close"]), 2) if pd.notnull(row["Close"]) else None,
+                        "sma20": None,
+                        "sma50": None,
+                        "sma200": None,
+                        "ema20": None,
+                        "bb_upper": None,
+                        "bb_lower": None
+                    })
+
+        if not chart_points:
+            max_dt = daily_df.index.max()
+            days_map = {"1d": 1, "7d": 7, "1m": 30, "30d": 30, "3m": 90, "90d": 90, "6m": 180, "1y": 365, "5y": 1825}
+            lookback_days = days_map.get(p_norm, 30)
+            target_df = daily_df[daily_df.index >= (max_dt - pd.Timedelta(days=lookback_days))]
+            if len(target_df) < 2:
+                target_df = daily_df.tail(5)
+            # For 5y downsample cleanly to max ~260 points while preserving latest bar
+            if p_norm == "5y" and len(target_df) > 260:
+                step = max(1, len(target_df) // 250)
+                sampled = target_df.iloc[::step]
+                if target_df.index[-1] not in sampled.index:
+                    sampled = pd.concat([sampled, target_df.iloc[[-1]]])
+                target_df = sampled
+
+            for dt, row in target_df.iterrows():
+                dt_str = dt.strftime("%Y-%m-%d") if hasattr(dt, "strftime") else str(dt)[:10]
+                chart_points.append({
+                    "date": dt_str,
+                    "close": round(float(row["Close"]), 2) if pd.notnull(row["Close"]) else None,
+                    "sma20": round(float(sma20_s.loc[dt]), 2) if (dt in sma20_s and pd.notnull(sma20_s.loc[dt])) else None,
+                    "sma50": round(float(sma50_s.loc[dt]), 2) if (dt in sma50_s and pd.notnull(sma50_s.loc[dt])) else None,
+                    "sma200": round(float(sma200_s.loc[dt]), 2) if (dt in sma200_s and pd.notnull(sma200_s.loc[dt])) else None,
+                    "ema20": round(float(ema20_s.loc[dt]), 2) if (dt in ema20_s and pd.notnull(ema20_s.loc[dt])) else None,
+                    "bb_upper": round(float(bb_upper_s.loc[dt]), 2) if (dt in bb_upper_s and pd.notnull(bb_upper_s.loc[dt])) else None,
+                    "bb_lower": round(float(bb_lower_s.loc[dt]), 2) if (dt in bb_lower_s and pd.notnull(bb_lower_s.loc[dt])) else None,
+                })
+
+        # Latest price & overview fields
+        latest_close = float(close.iloc[-1])
+        live_price = _safe_float(
+            (fast_info.get("last_price") if fast_info else None)
+            or info.get("currentPrice")
+            or info.get("regularMarketPrice"),
+            divisor
+        ) or round(latest_close, 2)
+
+        prev_close = _safe_float(
+            (fast_info.get("previous_close") if fast_info else None)
+            or info.get("previousClose")
+            or (float(close.iloc[-2]) * divisor if len(close) > 1 else None),
+            divisor
+        )
+        day_change = round(live_price - prev_close, 2) if (prev_close and prev_close > 0) else 0.0
+        day_change_pct = round((day_change / prev_close) * 100, 2) if (prev_close and prev_close > 0) else 0.0
+
+        day_high = _safe_float(info.get("dayHigh") or (fast_info.get("day_high") if fast_info else None), divisor)
+        day_low = _safe_float(info.get("dayLow") or (fast_info.get("day_low") if fast_info else None), divisor)
+        w52_high = _safe_float(info.get("fiftyTwoWeekHigh") or (fast_info.get("year_high") if fast_info else None), divisor)
+        w52_low = _safe_float(info.get("fiftyTwoWeekLow") or (fast_info.get("year_low") if fast_info else None), divisor)
+
+        # Fallback 52w high/low from daily history if info missed them
+        if w52_high is None and total_pts >= 10:
+            w52_high = round(float(close.tail(252).max()), 2)
+        if w52_low is None and total_pts >= 10:
+            w52_low = round(float(close.tail(252).min()), 2)
+
+        # Financials note: marketCap, totalRevenue, netIncomeToCommon in yfinance info are already in major reporting currency (not GBp pence),
+        # while EPS & dividendRate are per-share; handle safely
+        ex_div_raw = info.get("exDividendDate")
+        ex_div_str = None
+        if isinstance(ex_div_raw, (int, float)) and ex_div_raw > 0:
+            try:
+                ex_div_str = datetime.fromtimestamp(int(ex_div_raw), tz=timezone.utc).strftime("%Y-%m-%d")
+            except Exception:
+                ex_div_str = None
+
+        inc_stmt = None
+        q_inc_stmt = None
+        try:
+            inc_stmt = ticker.income_stmt
+        except Exception:
+            pass
+        try:
+            q_inc_stmt = ticker.quarterly_income_stmt
+        except Exception:
+            pass
+
+        fin_currency = (info.get("financialCurrency") or currency).upper()
+
+        overview = {
+            "symbol": sym,
+            "name": info.get("shortName") or info.get("longName") or sym,
+            "description": info.get("longBusinessSummary") or "",
+            "sector": info.get("sector") or "",
+            "industry": info.get("industry") or "",
+            "exchange": info.get("fullExchangeName") or info.get("exchange") or "",
+            "website": info.get("website") or "",
+            "current_price": round(live_price, 2),
+            "previous_close": round(prev_close, 2) if prev_close is not None else None,
+            "change": day_change,
+            "change_percent": day_change_pct,
+            "day_high": day_high,
+            "day_low": day_low,
+            "fifty_two_week_high": w52_high,
+            "fifty_two_week_low": w52_low,
+            "market_cap": _safe_float(info.get("marketCap"), 1.0),
+            "volume": info.get("volume") or info.get("regularMarketVolume") or (int(daily_df["Volume"].iloc[-1]) if "Volume" in daily_df.columns else None),
+            "currency": currency,
+            "raw_currency": raw_curr_label,
+            "currency_symbol": get_currency_display_symbol(currency) if "get_currency_display_symbol" in globals() else get_currency_symbol(currency),
+        }
+
+        technicals = {
+            "latest_close": round(latest_close, 2),
+            "sma20": round(float(sma20_s.iloc[-1]), 2) if pd.notnull(sma20_s.iloc[-1]) else None,
+            "sma50": round(float(sma50_s.iloc[-1]), 2) if pd.notnull(sma50_s.iloc[-1]) else None,
+            "sma200": round(float(sma200_s.iloc[-1]), 2) if pd.notnull(sma200_s.iloc[-1]) else None,
+            "ema20": round(float(ema20_s.iloc[-1]), 2) if pd.notnull(ema20_s.iloc[-1]) else None,
+            "ema50": round(float(ema50_s.iloc[-1]), 2) if pd.notnull(ema50_s.iloc[-1]) else None,
+            "rsi14": round(float(rsi_s.dropna().iloc[-1]), 2) if not rsi_s.dropna().empty else None,
+            "macd": round(float(macd_s.iloc[-1]), 2) if pd.notnull(macd_s.iloc[-1]) else None,
+            "macd_signal": round(float(macd_signal_s.iloc[-1]), 2) if pd.notnull(macd_signal_s.iloc[-1]) else None,
+            "macd_hist": round(float(macd_hist_s.iloc[-1]), 2) if pd.notnull(macd_hist_s.iloc[-1]) else None,
+            "bb_upper": round(float(bb_upper_s.iloc[-1]), 2) if pd.notnull(bb_upper_s.iloc[-1]) else None,
+            "bb_middle": round(float(sma20_s.iloc[-1]), 2) if pd.notnull(sma20_s.iloc[-1]) else None,
+            "bb_lower": round(float(bb_lower_s.iloc[-1]), 2) if pd.notnull(bb_lower_s.iloc[-1]) else None,
+            "volatility_annualized": round(vol_annual, 2) if vol_annual is not None else None,
+            "period_change_pct": round(((chart_points[-1]["close"] - chart_points[0]["close"]) / chart_points[0]["close"]) * 100, 2) if (chart_points and chart_points[0]["close"] and chart_points[-1]["close"]) else None,
+            "total_trading_days": total_pts,
+        }
+
+        financials = {
+            "financial_currency": fin_currency,
+            "revenue": _safe_float(info.get("totalRevenue"), 1.0),
+            "net_income": _safe_float(info.get("netIncomeToCommon"), 1.0),
+            "eps": _safe_float(info.get("trailingEps"), divisor),
+            "forward_eps": _safe_float(info.get("forwardEps"), divisor),
+            "pe_ratio": _safe_float(info.get("trailingPE"), 1.0),
+            "forward_pe": _safe_float(info.get("forwardPE"), 1.0),
+            "debt_to_equity": _safe_float(info.get("debtToEquity"), 1.0),
+            "profit_margins_pct": round(float(info["profitMargins"]) * 100, 2) if info.get("profitMargins") is not None else None,
+            "operating_margins_pct": round(float(info["operatingMargins"]) * 100, 2) if info.get("operatingMargins") is not None else None,
+            "roe_pct": round(float(info["returnOnEquity"]) * 100, 2) if info.get("returnOnEquity") is not None else None,
+            "dividend_rate": _safe_float(info.get("dividendRate"), divisor),
+            "dividend_yield_pct": round(float(info["dividendYield"]), 2) if info.get("dividendYield") is not None else None,
+            "ex_dividend_date": ex_div_str,
+            "annual_trends": _extract_income_trends(inc_stmt, 1.0, False),
+            "quarterly_trends": _extract_income_trends(q_inc_stmt, 1.0, True),
+        }
+
+        news = fetch_news_for_symbol(sym, overview["name"])
+
+        return {
+            "success": True,
+            "symbol": sym,
+            "period": p_norm,
+            "currency": currency,
+            "overview": overview,
+            "chart": chart_points,
+            "technicals": technicals,
+            "financials": financials,
+            "news": news,
+            "last_updated": datetime.now(timezone.utc).isoformat()
+        }
+
+    except Exception as e:
+        return {
+            "success": False,
+            "symbol": sym,
+            "error": f"Market research retrieval failed for '{sym}': {str(e)}"
+        }
+
+
 def main():
     parser = argparse.ArgumentParser(description="Fetch stock market data via yfinance")
     parser.add_argument("symbol", nargs="?", default="", help="Stock ticker symbol (e.g., AAPL, RELIANCE.NS)")
     parser.add_argument("--batch", help="Comma-separated list of symbols to fetch")
     parser.add_argument("--fx", help="Fetch exchange rate from CURRENCY to INR (e.g., --fx USD)")
+    parser.add_argument("--search", help="Search Yahoo Finance tickers by company name or symbol")
+    parser.add_argument("--research", action="store_true", help="Fetch full company research, indicators, financials, and news")
     parser.add_argument("--history", action="store_true", help="Fetch historical data, indicators, and outlook")
-    parser.add_argument("--period", default="30d", help="Historical timeframe (7d, 30d, 90d, 1y)")
+    parser.add_argument("--period", default="30d", help="Historical timeframe (1d, 7d, 1m, 3m, 6m, 1y, 5y)")
     parser.add_argument("--mock", action="store_true", help="Force mock data return for testing")
 
     args = parser.parse_args()
 
-    # Mode 0: FX Rate lookup via yfinance
+    # Mode 0A: FX Rate lookup via yfinance
     if args.fx:
         result = fetch_fx_rate(args.fx, "INR")
+        print(json.dumps(result, indent=2))
+        if not result.get("success"):
+            sys.exit(1)
+        return
+
+    # Mode 0B: Search tickers by company name or symbol
+    if args.search:
+        result = search_tickers(args.search)
+        print(json.dumps(result, indent=2))
+        if not result.get("success"):
+            sys.exit(1)
+        return
+
+    # Mode 0C: Comprehensive individual stock market research
+    if args.research:
+        query_val = args.symbol.strip()
+        if not query_val:
+            print(json.dumps({"success": False, "error": "No stock symbol or company name provided."}))
+            sys.exit(1)
+        result = fetch_comprehensive_stock_research(query_val, args.period)
         print(json.dumps(result, indent=2))
         if not result.get("success"):
             sys.exit(1)

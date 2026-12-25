@@ -1,1162 +1,776 @@
 <?php
 /**
- * Stock Analysis Page
- * Comprehensive Portfolio Performance, Individual Stock Analytics,
- * Technical History Charts, Rule-Based Outlook, and CSV Reporting.
- *
- * Stock Market Automated System (Paper Trading Simulator)
+ * Stock Analysis & Market Research Page
+ * Dedicated to researching and analysing ANY company or ticker symbol in the market
+ * (Company Overview, Multi-Timeframe Charts, Technicals, Financials, Real News, and AI Stock Verdict).
  */
 
 declare(strict_types=1);
 
 require_once __DIR__ . '/includes/functions.php';
 
-// Protect page from unauthenticated access
 auth_require_login();
-$userId = get_current_user_id();
 
-// Record daily portfolio snapshot for this user
-record_daily_portfolio_snapshot($userId);
+$requestedQuery = trim((string)($_GET['symbol'] ?? $_GET['q'] ?? ''));
+$initialSymbol = $requestedQuery !== '' ? $requestedQuery : 'NVDA';
 
-// Determine date range filter
-$filterRange = trim($_GET['range'] ?? 'ALL');
-$filterStart = trim($_GET['start'] ?? '');
-$filterEnd = trim($_GET['end'] ?? '');
-
-$dateFilter = [];
-if ($filterRange === 'TODAY') {
-    $dateFilter['start'] = date('Y-m-d 00:00:00');
-    $dateFilter['end'] = date('Y-m-d 23:59:59');
-    $dateFilter['label'] = 'Today';
-} elseif ($filterRange === '7D') {
-    $dateFilter['start'] = date('Y-m-d 00:00:00', strtotime('-7 days'));
-    $dateFilter['label'] = 'Last 7 Days';
-} elseif ($filterRange === '30D') {
-    $dateFilter['start'] = date('Y-m-d 00:00:00', strtotime('-30 days'));
-    $dateFilter['label'] = 'Last 30 Days';
-} elseif ($filterRange === 'CUSTOM' && !empty($filterStart)) {
-    $dateFilter['start'] = $filterStart . ' 00:00:00';
-    if (!empty($filterEnd)) {
-        $dateFilter['end'] = $filterEnd . ' 23:59:59';
-        $dateFilter['label'] = "Custom ({$filterStart} to {$filterEnd})";
-    } else {
-        $dateFilter['label'] = "From {$filterStart}";
-    }
-} else {
-    $filterRange = 'ALL';
-    $dateFilter['label'] = 'All Time';
-}
-
-$summary = [];
-$stocks = [];
-$snapshots = [];
-$errorMessage = null;
-
-try {
-    $summary = get_portfolio_analysis_summary($dateFilter, $userId);
-    $stocks = get_all_traded_and_held_stocks_analysis($dateFilter, $userId);
-    $snapshots = get_portfolio_snapshots(30, $userId);
-} catch (Throwable $e) {
-    $errorMessage = 'Unable to load analysis data: ' . $e->getMessage();
-}
-
-// Initial stock to display in detailed technical chart & outlook
-$defaultSymbol = 'RELIANCE.NS';
-if (!empty($stocks)) {
-    $defaultSymbol = $stocks[0]['symbol'];
-    // Prefer open position if available
-    foreach ($stocks as $s) {
-        if ($s['is_open']) {
-            $defaultSymbol = $s['symbol'];
-            break;
-        }
-    }
-}
-
-$curr = $summary['currency'] ?? 'INR';
-$pageTitle = 'Stock Analysis - Stock Market Simulator';
-
+$pageTitle = 'Stock Analysis & Market Research - StockPulse';
 require_once __DIR__ . '/includes/header.php';
 ?>
 
-<!-- Include Local Offline Chart.js -->
+<!-- Local Offline Chart.js -->
 <script src="assets/js/chart.umd.min.js"></script>
 
-<div class="page-header" style="flex-wrap: wrap; gap: 16px;">
+<style>
+.sa-search-bar {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    align-items: center;
+}
+.sa-quick-chips {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 12px;
+    align-items: center;
+}
+.sa-chip {
+    background: var(--color-canvas-soft);
+    border: 1px solid var(--border-color);
+    color: var(--text-primary);
+    padding: 5px 12px;
+    border-radius: var(--radius-pill);
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.18s ease;
+}
+.sa-chip:hover {
+    background: var(--color-primary-subtle);
+    border-color: var(--color-primary);
+}
+.sa-search-results {
+    margin-top: 14px;
+    display: none;
+    border-top: 1px solid var(--border-subtle);
+    padding-top: 12px;
+}
+.sa-result-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 10px;
+}
+.sa-result-item {
+    background: var(--color-canvas-soft);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 10px 12px;
+    cursor: pointer;
+    text-align: left;
+    transition: border-color 0.18s ease;
+}
+.sa-result-item:hover {
+    border-color: var(--color-primary);
+    background: var(--color-primary-subtle);
+}
+.sa-indicator-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 16px;
+}
+.sa-indicator-card {
+    background: var(--color-canvas-soft);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 15px 17px;
+}
+.sa-signal-bull { background: var(--color-profit-bg); color: var(--color-profit); border: 1px solid var(--color-profit-border); }
+.sa-signal-bear { background: var(--color-loss-bg); color: var(--color-loss); border: 1px solid var(--color-loss-border); }
+.sa-signal-neut { background: var(--bg-badge-neutral); color: var(--text-secondary); border: 1px solid var(--border-subtle); }
+.sa-news-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 14px;
+}
+.sa-news-card {
+    background: #FFFFFF;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 10px;
+}
+.sa-verdict-box {
+    background: linear-gradient(135deg, #FFFFFF 0%, #FAF0E1 100%);
+    border: 2px solid var(--color-primary);
+    border-radius: var(--radius-lg);
+    padding: 26px 28px;
+    box-shadow: var(--shadow-md);
+}
+.sa-verdict-badge {
+    display: inline-block;
+    padding: 8px 18px;
+    border-radius: var(--radius-pill);
+    font-family: var(--font-mono);
+    font-size: 1.05rem;
+    font-weight: 800;
+    letter-spacing: 0.5px;
+}
+.sa-verdict-buy { background: var(--color-profit-bg); color: var(--color-profit); border: 1.5px solid var(--color-profit-border); }
+.sa-verdict-hold { background: var(--color-primary-subtle); color: #3E3FB5; border: 1.5px solid var(--color-primary-border); }
+.sa-verdict-avoid { background: var(--color-loss-bg); color: var(--color-loss); border: 1.5px solid var(--color-loss-border); }
+.sa-two-col {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 18px;
+}
+</style>
+
+<div class="page-header" style="flex-wrap: wrap; gap: 14px;">
     <div>
-        <h1 class="page-title">📈 Stock Analysis &amp; Performance</h1>
-        <p class="page-subtitle">Multi-dimensional analysis of portfolio equity, open holdings, trade history, technical trends, and rule-based market outlook.</p>
+        <h1 class="page-title">📈 Stock Analysis &amp; Market Research</h1>
+        <p class="page-subtitle">Search and analyse any listed company worldwide — overview, interactive charts, technical indicators, financials, news, and AI Stock Verdict.</p>
     </div>
-    <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-        <!-- CSV Export Button -->
-        <a href="api/stock_analysis.php?action=export_csv&amp;range=<?= urlencode($filterRange) ?>&amp;start=<?= urlencode($filterStart) ?>&amp;end=<?= urlencode($filterEnd) ?>" class="btn btn-secondary" title="Export analysis and performance summary to CSV">
-            📥 Export CSV Report
-        </a>
-        <a href="buy.php" class="btn btn-primary">+ Buy Stocks</a>
+    <div id="saBuyShortcutWrap" style="display: none;">
+        <a id="saBuyShortcutLink" href="buy.php" class="btn btn-secondary">Trade in Buy Stocks &rarr;</a>
     </div>
 </div>
 
-<?php if ($errorMessage): ?>
-    <div class="alert alert-error">
-        <span><?= htmlspecialchars($errorMessage) ?></span>
-    </div>
-<?php endif; ?>
-
-<!-- ==========================================================================
-     SECTION 1: DATE-RANGE FILTER CONTROLS
-     ========================================================================== -->
-<div class="panel" style="margin-bottom: 24px; padding: 16px 20px;">
-    <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px;">
-        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-            <span style="font-size: 0.88rem; color: var(--text-secondary); font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;">Filter Analysis Period:</span>
-            <a href="stock_analysis.php?range=ALL" class="btn btn-sm <?= $filterRange === 'ALL' ? 'btn-primary' : 'btn-secondary' ?>">All Time</a>
-            <a href="stock_analysis.php?range=TODAY" class="btn btn-sm <?= $filterRange === 'TODAY' ? 'btn-primary' : 'btn-secondary' ?>">Today</a>
-            <a href="stock_analysis.php?range=7D" class="btn btn-sm <?= $filterRange === '7D' ? 'btn-primary' : 'btn-secondary' ?>">Last 7 Days</a>
-            <a href="stock_analysis.php?range=30D" class="btn btn-sm <?= $filterRange === '30D' ? 'btn-primary' : 'btn-secondary' ?>">Last 30 Days</a>
+<!-- Universal Stock / Company Search Panel -->
+<section class="panel" style="margin-bottom: 24px;">
+    <form id="stockResearchSearchForm" class="sa-search-bar" onsubmit="handleResearchSearchSubmit(event)">
+        <div style="flex: 1 1 320px;">
+            <input
+                type="text"
+                id="researchQueryInput"
+                class="form-control"
+                value="<?= htmlspecialchars($initialSymbol) ?>"
+                placeholder="Search any company name or ticker symbol (e.g. NVIDIA, NVDA, Microsoft, Apple, Tesla, Reliance Industries, TCS, Infosys)..."
+                autocomplete="off"
+                required
+            >
         </div>
+        <button type="submit" class="btn btn-primary" id="btnAnalyzeStock">Analyze Stock</button>
+        <button type="button" class="btn btn-secondary" onclick="findMatchingTickers()">Find Matching Symbols</button>
+    </form>
 
-        <form method="GET" action="stock_analysis.php" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-            <input type="hidden" name="range" value="CUSTOM">
-            <span style="font-size: 0.82rem; color: var(--text-muted);">Custom:</span>
-            <input type="date" name="start" value="<?= htmlspecialchars($filterStart) ?>" class="form-input" style="padding: 6px 10px; font-size: 0.85rem;" required>
-            <span style="color: var(--text-muted);">&rarr;</span>
-            <input type="date" name="end" value="<?= htmlspecialchars($filterEnd) ?>" class="form-input" style="padding: 6px 10px; font-size: 0.85rem;">
-            <button type="submit" class="btn btn-sm btn-secondary">Apply</button>
-            <?php if ($filterRange !== 'ALL'): ?>
-                <a href="stock_analysis.php" class="btn btn-sm btn-outline-danger" title="Clear Date Filter">&times; Reset</a>
-            <?php endif; ?>
-        </form>
+    <div class="sa-quick-chips">
+        <span style="font-size: 0.78rem; color: var(--text-muted); font-weight: 700; text-transform: uppercase;">Quick Research:</span>
+        <button type="button" class="sa-chip" onclick="loadStockResearch('NVDA')">NVIDIA (NVDA)</button>
+        <button type="button" class="sa-chip" onclick="loadStockResearch('MSFT')">Microsoft (MSFT)</button>
+        <button type="button" class="sa-chip" onclick="loadStockResearch('AAPL')">Apple (AAPL)</button>
+        <button type="button" class="sa-chip" onclick="loadStockResearch('TSLA')">Tesla (TSLA)</button>
+        <button type="button" class="sa-chip" onclick="loadStockResearch('RELIANCE.NS')">Reliance (RELIANCE.NS)</button>
+        <button type="button" class="sa-chip" onclick="loadStockResearch('TCS.NS')">TCS (TCS.NS)</button>
+        <button type="button" class="sa-chip" onclick="loadStockResearch('INFY.NS')">Infosys (INFY.NS)</button>
     </div>
+
+    <div id="saSearchResultsBox" class="sa-search-results">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+            <strong style="font-size: 0.86rem; color: var(--text-secondary);">Matching Listed Companies (Click one to inspect):</strong>
+            <button type="button" class="btn btn-sm btn-secondary" onclick="document.getElementById('saSearchResultsBox').style.display='none'">Close</button>
+        </div>
+        <div id="saSearchResultsList" class="sa-result-list"></div>
+    </div>
+</section>
+
+<!-- Loading & Error States -->
+<div id="saLoadingBanner" class="panel" style="display: none; text-align: center; padding: 36px 20px;">
+    <div style="font-size: 1.5rem; margin-bottom: 8px;">🔍</div>
+    <strong style="font-size: 1.05rem;">Fetching Market Data, Financials, News &amp; Technicals...</strong>
+    <p class="text-muted" style="font-size: 0.88rem; margin-top: 4px;">Retrieving live Yahoo Finance records and converting all values into INR (₹).</p>
 </div>
 
-<!-- ==========================================================================
-     SECTION 2: OVERALL PORTFOLIO SUMMARY METRICS (Required Section 3)
-     ========================================================================== -->
-<div class="section-title-wrap" style="margin-bottom: 14px;">
-    <h2 style="font-size: 1.15rem; font-weight: 700; color: var(--text-primary); display: flex; align-items: center; gap: 8px;">
-        <span>💼 Overall Portfolio Summary</span>
-        <span style="font-size: 0.75rem; font-weight: 500; color: var(--text-muted);">(Period: <?= htmlspecialchars($dateFilter['label']) ?>)</span>
-    </h2>
+<div id="saErrorBanner" class="alert alert-error" style="display: none;">
+    <span id="saErrorMessage">Unable to load stock research.</span>
 </div>
 
-<div class="metrics-grid" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin-bottom: 24px;">
-    <!-- 1. Initial Virtual Balance -->
-    <div class="metric-card">
-        <div class="metric-header">
-            <span class="metric-label">Initial Virtual Balance</span>
-            <span class="metric-icon">🏦</span>
-        </div>
-        <div class="metric-value font-mono">
-            <?= format_money((float)($summary['initial_balance'] ?? 100000), $curr) ?>
-        </div>
-        <div class="metric-sub">Account Starting Base</div>
-    </div>
+<!-- Main Stock Research Output Container -->
+<div id="saContentContainer" style="display: none;">
 
-    <!-- 2. Available Virtual Cash -->
-    <div class="metric-card">
-        <div class="metric-header">
-            <span class="metric-label">Available Virtual Cash</span>
-            <span class="metric-icon">💵</span>
-        </div>
-        <div class="metric-value font-mono">
-            <?= format_money((float)($summary['available_cash'] ?? 0), $curr) ?>
-        </div>
-        <div class="metric-sub">Unallocated Capital</div>
-    </div>
-
-    <!-- 3. Total Invested (Cost Basis of Open Positions) -->
-    <div class="metric-card">
-        <div class="metric-header">
-            <span class="metric-label">Invested in Open Holdings</span>
-            <span class="metric-icon">📊</span>
-        </div>
-        <div class="metric-value font-mono">
-            <?= format_money((float)($summary['total_invested'] ?? 0), $curr) ?>
-        </div>
-        <div class="metric-sub"><?= (int)($summary['open_positions_count'] ?? 0) ?> Active Position(s)</div>
-    </div>
-
-    <!-- 4. Current Market Value of Open Positions -->
-    <div class="metric-card">
-        <div class="metric-header">
-            <span class="metric-label">Open Positions Market Value</span>
-            <span class="metric-icon">🏷️</span>
-        </div>
-        <div class="metric-value font-mono">
-            <?= format_money((float)($summary['portfolio_market_value'] ?? 0), $curr) ?>
-        </div>
-        <div class="metric-sub">Live Valuation</div>
-    </div>
-
-    <!-- 5. Current Total Portfolio Equity -->
-    <div class="metric-card" style="border: 1px solid rgba(59, 130, 246, 0.4); background: linear-gradient(180deg, rgba(30, 58, 138, 0.2) 0%, var(--bg-card) 100%);">
-        <div class="metric-header">
-            <span class="metric-label" style="color: #93C5FD; font-weight: 700;">Current Total Portfolio Equity</span>
-            <span class="metric-icon">💎</span>
-        </div>
-        <div class="metric-value font-mono" style="color: #60A5FA;">
-            <?= format_money((float)($summary['current_equity'] ?? 0), $curr) ?>
-        </div>
-        <div class="metric-sub">Available Cash + Market Value</div>
-    </div>
-
-    <!-- 6. Realised Profit / Loss -->
-    <div class="metric-card">
-        <div class="metric-header">
-            <span class="metric-label">Realised Profit / Loss</span>
-            <span class="metric-icon">🪙</span>
-        </div>
-        <div class="metric-value font-mono <?= (float)($summary['total_realised_pnl'] ?? 0) >= 0 ? 'positive' : 'negative' ?>">
-            <?= ((float)($summary['total_realised_pnl'] ?? 0) >= 0 ? '+' : '') . format_money((float)($summary['total_realised_pnl'] ?? 0), $curr) ?>
-        </div>
-        <div class="metric-sub">From Completed Sales</div>
-    </div>
-
-    <!-- 7. Unrealised Profit / Loss -->
-    <div class="metric-card">
-        <div class="metric-header">
-            <span class="metric-label">Unrealised Profit / Loss</span>
-            <span class="metric-icon">📈</span>
-        </div>
-        <div class="metric-value font-mono <?= (float)($summary['total_unrealised_pnl'] ?? 0) >= 0 ? 'positive' : 'negative' ?>">
-            <?= ((float)($summary['total_unrealised_pnl'] ?? 0) >= 0 ? '+' : '') . format_money((float)($summary['total_unrealised_pnl'] ?? 0), $curr) ?>
-        </div>
-        <div class="metric-sub">Floating Open P&amp;L</div>
-    </div>
-
-    <!-- 8. Total Profit / Loss -->
-    <div class="metric-card">
-        <div class="metric-header">
-            <span class="metric-label">Total Profit / Loss</span>
-            <span class="metric-icon">🎯</span>
-        </div>
-        <div class="metric-value font-mono <?= (float)($summary['total_pnl'] ?? 0) >= 0 ? 'positive' : 'negative' ?>">
-            <?= ((float)($summary['total_pnl'] ?? 0) >= 0 ? '+' : '') . format_money((float)($summary['total_pnl'] ?? 0), $curr) ?>
-        </div>
-        <div class="metric-sub">Realised + Unrealised</div>
-    </div>
-
-    <!-- 9. Overall Return Percentage -->
-    <div class="metric-card">
-        <div class="metric-header">
-            <span class="metric-label">Overall Return Percentage</span>
-            <span class="metric-icon">⚡</span>
-        </div>
-        <div class="metric-value font-mono <?= (float)($summary['overall_return_percent'] ?? 0) >= 0 ? 'positive' : 'negative' ?>">
-            <?= format_percent((float)($summary['overall_return_percent'] ?? 0)) ?>
-        </div>
-        <div class="metric-sub">Return on Initial Capital</div>
-    </div>
-
-    <!-- 10. Completed Trades Breakdown -->
-    <div class="metric-card">
-        <div class="metric-header">
-            <span class="metric-label">Completed Trades Win/Loss</span>
-            <span class="metric-icon">⚖️</span>
-        </div>
-        <div class="metric-value font-mono" style="font-size: 1.25rem;">
-            <span class="positive"><?= (int)($summary['profitable_trades_count'] ?? 0) ?> Win</span> / 
-            <span class="negative"><?= (int)($summary['losing_trades_count'] ?? 0) ?> Loss</span>
-        </div>
-        <div class="metric-sub">
-            Win Rate: 
-            <strong>
-                <?= $summary['win_rate_percent'] !== null ? number_format((float)$summary['win_rate_percent'], 1) . '%' : 'Not available' ?>
-            </strong>
-            (<?= (int)($summary['completed_trades_count'] ?? 0) ?> completed)
-        </div>
-    </div>
-
-    <!-- 11. Best Performing Stock -->
-    <div class="metric-card">
-        <div class="metric-header">
-            <span class="metric-label">Best-Performing Stock</span>
-            <span class="metric-icon">🏆</span>
-        </div>
-        <?php if (!empty($summary['best_stock']) && $summary['best_stock']['total_pnl'] != 0): ?>
-            <div class="metric-value font-mono positive" style="font-size: 1.25rem;">
-                <?= htmlspecialchars($summary['best_stock']['symbol']) ?>
-            </div>
-            <div class="metric-sub positive">
-                +<?= format_money((float)$summary['best_stock']['total_pnl'], $curr) ?>
-                <?php if ($summary['best_stock']['return_pct'] !== null): ?>
-                    (<?= format_percent((float)$summary['best_stock']['return_pct']) ?>)
-                <?php endif; ?>
-            </div>
-        <?php else: ?>
-            <div class="metric-value font-mono" style="font-size: 1.1rem; color: var(--text-muted);">
-                Not available
-            </div>
-            <div class="metric-sub">Requires active or completed trades</div>
-        <?php endif; ?>
-    </div>
-
-    <!-- 12. Worst Performing Stock -->
-    <div class="metric-card">
-        <div class="metric-header">
-            <span class="metric-label">Worst-Performing Stock</span>
-            <span class="metric-icon">🔻</span>
-        </div>
-        <?php if (!empty($summary['worst_stock']) && $summary['worst_stock']['total_pnl'] != 0): ?>
-            <div class="metric-value font-mono negative" style="font-size: 1.25rem;">
-                <?= htmlspecialchars($summary['worst_stock']['symbol']) ?>
-            </div>
-            <div class="metric-sub negative">
-                <?= format_money((float)$summary['worst_stock']['total_pnl'], $curr) ?>
-                <?php if ($summary['worst_stock']['return_pct'] !== null): ?>
-                    (<?= format_percent((float)$summary['worst_stock']['return_pct']) ?>)
-                <?php endif; ?>
-            </div>
-        <?php else: ?>
-            <div class="metric-value font-mono" style="font-size: 1.1rem; color: var(--text-muted);">
-                Not available
-            </div>
-            <div class="metric-sub">Requires active or completed trades</div>
-        <?php endif; ?>
-    </div>
-</div>
-
-<!-- ==========================================================================
-     SECTION 3: INDIVIDUAL STOCK ANALYSIS TABLE (Required Section 4)
-     ========================================================================== -->
-<div class="panel" style="margin-bottom: 28px;">
-    <div class="panel-header" style="flex-wrap: wrap; gap: 14px;">
-        <div>
-            <h2 class="panel-title">📊 Individual Stock Analysis</h2>
-            <p style="font-size: 0.82rem; color: var(--text-muted); margin-top: 2px;">
-                Comprehensive stock-level view covering open holdings and historical trades. Click any stock to view interactive price history and rule-based outlook.
-            </p>
-        </div>
-
-        <!-- Search and Filter Controls -->
-        <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-            <!-- Status Filter Buttons -->
-            <div style="display: flex; gap: 6px;">
-                <button type="button" class="btn btn-sm btn-primary table-filter-btn" data-filter="ALL" onclick="filterStockTable('ALL', this)">All (<?= count($stocks) ?>)</button>
-                <button type="button" class="btn btn-sm btn-secondary table-filter-btn" data-filter="OPEN" onclick="filterStockTable('OPEN', this)">Open Holdings</button>
-                <button type="button" class="btn btn-sm btn-secondary table-filter-btn" data-filter="CLOSED" onclick="filterStockTable('CLOSED', this)">Closed Trades</button>
-            </div>
-            <!-- Search Input -->
-            <div style="position: relative;">
-                <input type="text" id="stockTableSearch" placeholder="Search symbol or name..." class="form-input" style="padding: 7px 12px; font-size: 0.88rem; min-width: 200px;" oninput="searchStockTable()">
-            </div>
-        </div>
-    </div>
-
-    <div class="table-responsive">
-        <table class="data-table" id="stockAnalysisTable">
-            <thead>
-                <tr>
-                    <th>Stock Symbol</th>
-                    <th>Company Name</th>
-                    <th>Status</th>
-                    <th>Quantity</th>
-                    <th>Avg Purchase</th>
-                    <th>Latest Price</th>
-                    <th>Cost Basis</th>
-                    <th>Market Value</th>
-                    <th>Unrealised P&amp;L</th>
-                    <th>Realised P&amp;L</th>
-                    <th>Combined P&amp;L</th>
-                    <th>30D Trend</th>
-                    <th>Last Market Update</th>
-                    <th>Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                <?php if (empty($stocks)): ?>
-                    <tr>
-                        <td colspan="14" class="table-empty" style="padding: 32px; text-align: center;">
-                            No stocks currently held or previously traded. Visit the <a href="buy.php" style="color: var(--accent-blue);">Buy Stocks</a> page to initiate your first virtual simulation trade!
-                        </td>
-                    </tr>
-                <?php else: ?>
-                    <?php foreach ($stocks as $s): ?>
-                        <tr class="stock-analysis-row" 
-                            data-symbol="<?= htmlspecialchars($s['symbol']) ?>" 
-                            data-name="<?= htmlspecialchars(strtolower($s['company_name'])) ?>" 
-                            data-status="<?= $s['status'] ?>"
-                            id="stock-row-<?= htmlspecialchars($s['symbol']) ?>"
-                            onclick="selectStockForAnalysis('<?= htmlspecialchars($s['symbol']) ?>')">
-                            
-                            <!-- Symbol -->
-                            <td>
-                                <strong class="font-mono text-primary" style="font-size: 0.95rem; cursor: pointer;">
-                                    <?= htmlspecialchars($s['symbol']) ?>
-                                </strong>
-                            </td>
-
-                            <!-- Company Name -->
-                            <td style="max-width: 180px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="<?= htmlspecialchars($s['company_name']) ?>">
-                                <?= htmlspecialchars($s['company_name']) ?>
-                            </td>
-
-                            <!-- Status Badge -->
-                            <td>
-                                <?php if ($s['is_open']): ?>
-                                    <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #34D399; border: 1px solid rgba(16, 185, 129, 0.3);">
-                                        HOLDING
-                                    </span>
-                                <?php else: ?>
-                                    <span class="badge" style="background: rgba(100, 116, 139, 0.2); color: #94A3B8; border: 1px solid rgba(100, 116, 139, 0.3);">
-                                        CLOSED
-                                    </span>
-                                <?php endif; ?>
-                            </td>
-
-                            <!-- Quantity Held -->
-                            <td class="font-mono">
-                                <?= number_format($s['quantity']) ?>
-                            </td>
-
-                            <!-- Average Purchase Price -->
-                            <td class="font-mono">
-                                <?= $s['average_buy_price'] !== null ? format_money($s['average_buy_price'], $s['currency']) : '<span class="text-muted">Not available</span>' ?>
-                            </td>
-
-                            <!-- Latest Available Market Price -->
-                            <td class="font-mono">
-                                <?php if ($s['latest_market_price'] !== null): ?>
-                                    <strong><?= format_money($s['latest_market_price'], $s['currency']) ?></strong>
-                                <?php else: ?>
-                                    <span class="text-muted">Not available</span>
-                                <?php endif; ?>
-                            </td>
-
-                            <!-- Total Cost Basis of Open Holdings -->
-                            <td class="font-mono">
-                                <?= $s['is_open'] ? format_money($s['cost_basis'], $s['currency']) : '<span class="text-muted">₹0.00</span>' ?>
-                            </td>
-
-                            <!-- Current Market Value -->
-                            <td class="font-mono">
-                                <?= $s['is_open'] ? format_money($s['market_value'], $s['currency']) : '<span class="text-muted">₹0.00</span>' ?>
-                            </td>
-
-                            <!-- Unrealised Profit/Loss -->
-                            <td class="font-mono">
-                                <?php if ($s['is_open']): ?>
-                                    <span class="<?= $s['unrealised_pnl'] >= 0 ? 'positive' : 'negative' ?>">
-                                        <?= ($s['unrealised_pnl'] >= 0 ? '+' : '') . format_money($s['unrealised_pnl'], $s['currency']) ?>
-                                    </span><br>
-                                    <small class="<?= $s['unrealised_pnl'] >= 0 ? 'positive' : 'negative' ?>">
-                                        (<?= format_percent((float)$s['unrealised_return_pct']) ?>)
-                                    </small>
-                                <?php else: ?>
-                                    <span class="text-muted">Not available</span>
-                                <?php endif; ?>
-                            </td>
-
-                            <!-- Realised Profit/Loss from Completed Trades -->
-                            <td class="font-mono <?= $s['realised_pnl'] > 0 ? 'positive' : ($s['realised_pnl'] < 0 ? 'negative' : 'text-muted') ?>">
-                                <?= ($s['realised_pnl'] > 0 ? '+' : '') . format_money($s['realised_pnl'], $s['currency']) ?>
-                            </td>
-
-                            <!-- Total Combined P&L -->
-                            <td class="font-mono <?= $s['combined_pnl'] >= 0 ? 'positive' : 'negative' ?>" style="font-weight: 600;">
-                                <?= ($s['combined_pnl'] >= 0 ? '+' : '') . format_money($s['combined_pnl'], $s['currency']) ?>
-                            </td>
-
-                            <!-- Recent Price Trend -->
-                            <td>
-                                <?php if ($s['price_change_recent'] !== null): ?>
-                                    <span class="font-mono <?= $s['price_change_recent'] >= 0 ? 'positive' : 'negative' ?>">
-                                        <?= $s['price_change_recent'] >= 0 ? '▲' : '▼' ?> <?= format_percent($s['price_change_recent']) ?>
-                                    </span>
-                                <?php else: ?>
-                                    <span class="text-muted">Not available</span>
-                                <?php endif; ?>
-                            </td>
-
-                            <!-- Last Successful Market-Data Update -->
-                            <td style="font-size: 0.8rem; color: var(--text-muted);">
-                                <?= $s['last_updated'] ? date('M d, H:i', strtotime($s['last_updated'])) : 'Not available' ?>
-                            </td>
-
-                            <!-- Actions -->
-                            <td>
-                                <button type="button" class="btn btn-sm btn-primary" onclick="event.stopPropagation(); selectStockForAnalysis('<?= htmlspecialchars($s['symbol']) ?>');" style="white-space: nowrap;">
-                                    Analyze 📊
-                                </button>
-                            </td>
-                        </tr>
-                    <?php endforeach; ?>
-                <?php endif; ?>
-            </tbody>
-        </table>
-    </div>
-</div>
-
-<!-- ==========================================================================
-     SECTION 4: INTERACTIVE STOCK PRICE HISTORY & CHARTS (Required Section 5)
-     ========================================================================== -->
-<div class="panel" id="stockAnalysisDetailSection" style="margin-bottom: 28px;">
-    <div class="panel-header" style="flex-wrap: wrap; gap: 14px;">
-        <div>
-            <div style="display: flex; align-items: center; gap: 10px;">
-                <h2 class="panel-title" id="chartStockTitle">Stock Price History &amp; Indicators</h2>
-                <span class="badge" id="chartStockSymbolBadge" style="background: var(--accent-blue); color: #fff; font-size: 0.85rem; font-weight: 700;">
-                    <?= htmlspecialchars($defaultSymbol) ?>
-                </span>
-            </div>
-            <p style="font-size: 0.82rem; color: var(--text-muted); margin-top: 3px;" id="chartStockSubtitle">
-                Historical closing prices plotted alongside 20-day and 50-day moving averages retrieved from real market data.
-            </p>
-        </div>
-
-        <!-- Period Selection Buttons -->
-        <div style="display: flex; align-items: center; gap: 8px;">
-            <span style="font-size: 0.82rem; color: var(--text-secondary); font-weight: 600;">Timeframe:</span>
-            <button type="button" class="btn btn-sm btn-secondary chart-period-btn" data-period="7d" onclick="setChartPeriod('7d')">7D</button>
-            <button type="button" class="btn btn-sm btn-primary chart-period-btn" data-period="30d" onclick="setChartPeriod('30d')">30D</button>
-            <button type="button" class="btn btn-sm btn-secondary chart-period-btn" data-period="90d" onclick="setChartPeriod('90d')">90D</button>
-            <button type="button" class="btn btn-sm btn-secondary chart-period-btn" data-period="1y" onclick="setChartPeriod('1y')">1Y</button>
-        </div>
-    </div>
-
-    <!-- Quick Stats Bar for Selected Stock -->
-    <div id="chartHeaderStats" style="display: flex; gap: 20px; padding: 12px 20px; background: rgba(15, 22, 38, 0.6); border-bottom: 1px solid var(--border-color); flex-wrap: wrap;">
-        <div>
-            <span style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase;">Latest Price:</span>
-            <div id="chartStatLatestPrice" class="font-mono" style="font-size: 1.1rem; font-weight: 700;">--</div>
-        </div>
-        <div>
-            <span style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase;">Period Change:</span>
-            <div id="chartStatPeriodChange" class="font-mono" style="font-size: 1.1rem; font-weight: 700;">--</div>
-        </div>
-        <div>
-            <span style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase;">20-Day MA:</span>
-            <div id="chartStatSma20" class="font-mono" style="font-size: 1.1rem; font-weight: 600; color: #F59E0B;">--</div>
-        </div>
-        <div>
-            <span style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase;">50-Day MA:</span>
-            <div id="chartStatSma50" class="font-mono" style="font-size: 1.1rem; font-weight: 600; color: #8B5CF6;">--</div>
-        </div>
-        <div>
-            <span style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase;">14-Day RSI:</span>
-            <div id="chartStatRsi" class="font-mono" style="font-size: 1.1rem; font-weight: 600;">--</div>
-        </div>
-        <div style="margin-left: auto;">
-            <span style="font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase;">Last Update:</span>
-            <div id="chartStatLastUpdated" style="font-size: 0.85rem; color: var(--text-secondary);">--</div>
-        </div>
-    </div>
-
-    <!-- Chart Canvas Container -->
-    <div style="position: relative; height: 380px; padding: 16px 20px;">
-        <!-- Loading Spinner -->
-        <div id="chartLoadingOverlay" style="position: absolute; inset: 0; background: rgba(11, 15, 25, 0.8); display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 10;">
-            <div class="pulse-dot" style="width: 14px; height: 14px; background: var(--accent-blue); margin-bottom: 8px;"></div>
-            <span style="color: var(--text-secondary); font-size: 0.9rem;">Fetching market history and indicators...</span>
-        </div>
-
-        <!-- Error State Overlay -->
-        <div id="chartErrorOverlay" style="position: absolute; inset: 0; background: rgba(11, 15, 25, 0.95); display: none; flex-direction: column; align-items: center; justify-content: center; z-index: 10; padding: 20px; text-align: center;">
-            <span style="font-size: 2rem; margin-bottom: 8px;">⚠️</span>
-            <h4 style="color: #EF4444; margin-bottom: 6px;">Market Data Provider Unavailable</h4>
-            <p id="chartErrorMessage" style="color: var(--text-secondary); max-width: 500px; font-size: 0.88rem; margin-bottom: 12px;"></p>
-            <button type="button" class="btn btn-sm btn-primary" onclick="retryLoadSelectedStock()">Retry Retrieval</button>
-        </div>
-
-        <canvas id="stockHistoryChart"></canvas>
-    </div>
-</div>
-
-<!-- ==========================================================================
-     SECTION 5: RULE-BASED STOCK OUTLOOK (Required Section 6)
-     ========================================================================== -->
-<div class="panel" id="stockOutlookSection" style="margin-bottom: 28px;">
-    <div class="panel-header">
-        <div>
-            <h2 class="panel-title">🧭 Stock Outlook: Technical Signal Assessment</h2>
-            <p style="font-size: 0.82rem; color: var(--text-muted); margin-top: 2px;">
-                Transparent, rule-based technical evaluation using moving average relationships, Relative Strength Index (RSI), and historical volatility.
-            </p>
-        </div>
-        <div id="outlookSignalBadgeContainer">
-            <span class="badge" id="outlookMainBadge" style="font-size: 0.92rem; padding: 6px 14px; font-weight: 700;">
-                Analyzing...
-            </span>
-        </div>
-    </div>
-
-    <div style="padding: 20px;">
-        <!-- Supporting Indicators Grid -->
-        <div class="metrics-grid" style="grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); margin-bottom: 20px;">
-            <div class="metric-card" style="padding: 12px 16px;">
-                <div class="metric-label">20-Day Simple MA</div>
-                <div class="metric-value font-mono" id="outlookSma20Val" style="font-size: 1.15rem; color: #F59E0B;">--</div>
-                <div class="metric-sub" id="outlookSma20Sub">Short-term trend</div>
-            </div>
-
-            <div class="metric-card" style="padding: 12px 16px;">
-                <div class="metric-label">50-Day Simple MA</div>
-                <div class="metric-value font-mono" id="outlookSma50Val" style="font-size: 1.15rem; color: #8B5CF6;">--</div>
-                <div class="metric-sub" id="outlookSma50Sub">Medium-term trend</div>
-            </div>
-
-            <div class="metric-card" style="padding: 12px 16px;">
-                <div class="metric-label">14-Period RSI</div>
-                <div class="metric-value font-mono" id="outlookRsiVal" style="font-size: 1.15rem;">--</div>
-                <div class="metric-sub" id="outlookRsiZone">Momentum zone</div>
-            </div>
-
-            <div class="metric-card" style="padding: 12px 16px;">
-                <div class="metric-label">30-Day Price Change</div>
-                <div class="metric-value font-mono" id="outlookChange30dVal" style="font-size: 1.15rem;">--</div>
-                <div class="metric-sub">Past month momentum</div>
-            </div>
-
-            <div class="metric-card" style="padding: 12px 16px;">
-                <div class="metric-label">Historical Volatility</div>
-                <div class="metric-value font-mono" id="outlookVolatilityVal" style="font-size: 1.15rem;">--</div>
-                <div class="metric-sub">Annualized return dispersion</div>
-            </div>
-        </div>
-
-        <!-- Detailed Assessment Box -->
-        <div style="background: var(--bg-main); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 18px 20px; margin-bottom: 16px;">
-            <h4 style="font-size: 0.95rem; font-weight: 700; color: var(--text-primary); margin-bottom: 8px; display: flex; align-items: center; gap: 8px;">
-                <span>📋 Assessment Rationale:</span>
-                <span id="outlookRationaleTitle" style="font-weight: 600; color: var(--accent-blue);">--</span>
-            </h4>
-            <p id="outlookExplanationText" style="font-size: 0.92rem; color: var(--text-secondary); line-height: 1.6;">
-                Select a stock from the table above to view its automated rule-based evaluation.
-            </p>
-        </div>
-
-        <!-- Risks & Disclaimer Box (Section 6 Requirement) -->
-        <div style="background: rgba(245, 158, 11, 0.08); border-left: 4px solid var(--color-warning); padding: 14px 18px; border-radius: 0 var(--radius-sm) var(--radius-sm) 0;">
-            <strong style="color: #FBBF24; font-size: 0.88rem; display: block; margin-bottom: 4px;">⚠️ Technical Limitations &amp; Educational Disclaimer:</strong>
-            <p id="outlookRisksText" style="font-size: 0.82rem; color: #FDE68A; line-height: 1.5; margin-bottom: 4px;">
-                Technical analysis indicators rely solely on past market prices and do not account for corporate earnings, news developments, or macroeconomic events. 
-            </p>
-            <p style="font-size: 0.78rem; color: #FCD34D; margin: 0;">
-                <em>Notice: Strictly for educational paper-trading analysis. Not personalized financial advice. This analysis does not interact with or trigger simulated automatic stop-loss orders.</em>
-            </p>
-        </div>
-    </div>
-</div>
-
-<!-- ==========================================================================
-     SECTION 6: PORTFOLIO PERFORMANCE ANALYSIS (Required Section 7)
-     ========================================================================== -->
-<div class="panel" style="margin-bottom: 28px;">
-    <div class="panel-header">
-        <div>
-            <h2 class="panel-title">📈 Portfolio Performance &amp; Equity Growth</h2>
-            <p style="font-size: 0.82rem; color: var(--text-muted); margin-top: 2px;">
-                Historical equity trajectory and unrealised return rankings across portfolio assets.
-            </p>
-        </div>
-    </div>
-
-    <div style="padding: 20px;">
-        <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 24px; align-items: start;">
-            <!-- Left: Equity Over Time Chart -->
+    <!-- ======================================================================
+         A. COMPANY OVERVIEW
+         ====================================================================== -->
+    <section class="panel" id="sectionCompanyOverview">
+        <div class="panel-header" style="flex-wrap: wrap; gap: 14px;">
             <div>
-                <h4 style="font-size: 0.92rem; color: var(--text-secondary); font-weight: 600; margin-bottom: 12px;">
-                    Portfolio Equity Over Time (Simulated Snapshots)
-                </h4>
-                
-                <?php if (!empty($snapshots)): ?>
-                    <div style="position: relative; height: 260px;">
-                        <canvas id="portfolioEquityChart"></canvas>
-                    </div>
-                <?php else: ?>
-                    <div style="background: var(--bg-main); border: 1px dashed var(--border-color); border-radius: var(--radius-md); padding: 40px; text-align: center;">
-                        <span style="font-size: 1.8rem; display: block; margin-bottom: 8px;">⏳</span>
-                        <h4 style="color: var(--text-primary); margin-bottom: 4px;">Historical Tracking Initiated</h4>
-                        <p style="color: var(--text-muted); font-size: 0.85rem; max-width: 400px; margin: 0 auto;">
-                            Portfolio equity tracking records daily snapshots automatically. As you continue paper trading over upcoming days, your historical equity curve will display here.
-                        </p>
-                    </div>
-                <?php endif; ?>
+                <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                    <h2 class="panel-title" id="ovCompanyName">--</h2>
+                    <span class="badge badge-buy font-mono" id="ovSymbolBadge">--</span>
+                    <span class="badge badge-manual" id="ovExchangeBadge">--</span>
+                </div>
+                <div id="ovSectorIndustry" class="text-muted" style="font-size: 0.86rem; margin-top: 4px;">--</div>
             </div>
-
-            <!-- Right: Holdings Ranked by Current Unrealised Return -->
-            <div>
-                <h4 style="font-size: 0.92rem; color: var(--text-secondary); font-weight: 600; margin-bottom: 12px;">
-                    Holdings Ranked by Unrealised Return
-                </h4>
-
-                <?php if (empty($summary['ranked_holdings'])): ?>
-                    <div style="background: var(--bg-main); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 30px 20px; text-align: center; color: var(--text-muted); font-size: 0.85rem;">
-                        No open holdings to rank.
-                    </div>
-                <?php else: ?>
-                    <div style="display: flex; flex-direction: column; gap: 10px;">
-                        <?php foreach ($summary['ranked_holdings'] as $idx => $rh): ?>
-                            <div style="background: var(--bg-main); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px; display: flex; align-items: center; justify-content: space-between;">
-                                <div style="display: flex; align-items: center; gap: 10px;">
-                                    <span style="font-weight: 700; color: var(--text-muted); font-size: 0.8rem; width: 18px;">#<?= $idx + 1 ?></span>
-                                    <div>
-                                        <strong class="font-mono text-primary" style="font-size: 0.92rem;"><?= htmlspecialchars($rh['symbol']) ?></strong>
-                                        <div style="font-size: 0.75rem; color: var(--text-muted);"><?= (int)$rh['quantity'] ?> shares &bull; <?= format_money((float)$rh['market_value'], $rh['currency']) ?></div>
-                                    </div>
-                                </div>
-                                <div style="text-align: right;">
-                                    <div class="font-mono <?= (float)$rh['unrealised_pnl'] >= 0 ? 'positive' : 'negative' ?>" style="font-weight: 700; font-size: 0.92rem;">
-                                        <?= format_percent((float)$rh['unrealised_pnl_percent']) ?>
-                                    </div>
-                                    <div style="font-size: 0.75rem;" class="<?= (float)$rh['unrealised_pnl'] >= 0 ? 'positive' : 'negative' ?>">
-                                        <?= ((float)$rh['unrealised_pnl'] >= 0 ? '+' : '') . format_money((float)$rh['unrealised_pnl'], $rh['currency']) ?>
-                                    </div>
-                                </div>
-                            </div>
-                        <?php endforeach; ?>
-                    </div>
-                <?php endif; ?>
+            <div style="text-align: right;">
+                <div id="ovCurrentPrice" class="font-mono" style="font-size: 1.7rem; font-weight: 800; color: var(--text-primary);">--</div>
+                <div id="ovDailyChange" class="font-mono" style="font-size: 0.92rem; font-weight: 700;">--</div>
+                <div id="ovFxNote" class="text-muted" style="font-size: 0.76rem; margin-top: 2px;"></div>
             </div>
         </div>
-    </div>
+
+        <div class="metrics-grid" style="grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); margin-bottom: 18px;">
+            <div class="metric-card">
+                <div class="metric-label">Market Capitalisation</div>
+                <div class="metric-value font-mono" style="font-size: 1.15rem;" id="ovMarketCap">--</div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-label">Day's High / Low</div>
+                <div class="metric-value font-mono" style="font-size: 1.05rem;" id="ovDayHighLow">--</div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-label">52-Week High / Low</div>
+                <div class="metric-value font-mono" style="font-size: 1.05rem;" id="ov52WHighLow">--</div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-label">Trading Volume</div>
+                <div class="metric-value font-mono" style="font-size: 1.15rem;" id="ovVolume">--</div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-label">Previous Close</div>
+                <div class="metric-value font-mono" style="font-size: 1.15rem;" id="ovPrevClose">--</div>
+            </div>
+        </div>
+
+        <div style="background: var(--color-canvas-soft); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 14px 16px;">
+            <div style="font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-secondary); margin-bottom: 6px;">Company Description</div>
+            <p id="ovDescription" style="font-size: 0.9rem; line-height: 1.6; color: var(--text-primary); margin: 0;">--</p>
+        </div>
+    </section>
+
+    <!-- ======================================================================
+         B. INTERACTIVE STOCK PRICE GRAPH
+         ====================================================================== -->
+    <section class="panel" id="sectionPriceChart">
+        <div class="panel-header" style="flex-wrap: wrap; gap: 12px;">
+            <div>
+                <h2 class="panel-title">B. Interactive Stock Price Graph</h2>
+                <p id="chartSubtitle" class="text-muted" style="font-size: 0.82rem; margin-top: 2px;">Historical closing prices, moving averages, and Bollinger Bands in INR (₹).</p>
+            </div>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
+                <button type="button" class="btn btn-sm btn-secondary sa-period-btn" data-period="1d" onclick="changeResearchPeriod('1d')">1 Day</button>
+                <button type="button" class="btn btn-sm btn-secondary sa-period-btn" data-period="7d" onclick="changeResearchPeriod('7d')">7 Days</button>
+                <button type="button" class="btn btn-sm btn-primary sa-period-btn" data-period="1m" onclick="changeResearchPeriod('1m')">1 Month</button>
+                <button type="button" class="btn btn-sm btn-secondary sa-period-btn" data-period="3m" onclick="changeResearchPeriod('3m')">3 Months</button>
+                <button type="button" class="btn btn-sm btn-secondary sa-period-btn" data-period="6m" onclick="changeResearchPeriod('6m')">6 Months</button>
+                <button type="button" class="btn btn-sm btn-secondary sa-period-btn" data-period="1y" onclick="changeResearchPeriod('1y')">1 Year</button>
+                <button type="button" class="btn btn-sm btn-secondary sa-period-btn" data-period="5y" onclick="changeResearchPeriod('5y')">5 Years</button>
+            </div>
+        </div>
+
+        <div style="display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; font-size: 0.84rem; color: var(--text-secondary);">
+            <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                <input type="checkbox" id="chkSma20" checked onchange="redrawChartFromCache()"> SMA 20
+            </label>
+            <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                <input type="checkbox" id="chkSma50" checked onchange="redrawChartFromCache()"> SMA 50
+            </label>
+            <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                <input type="checkbox" id="chkSma200" onchange="redrawChartFromCache()"> SMA 200
+            </label>
+            <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                <input type="checkbox" id="chkEma20" onchange="redrawChartFromCache()"> EMA 20
+            </label>
+            <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                <input type="checkbox" id="chkBollinger" onchange="redrawChartFromCache()"> Bollinger Bands
+            </label>
+            <span id="chartPeriodChange" class="font-mono" style="margin-left: auto; font-weight: 700;"></span>
+        </div>
+
+        <div style="position: relative; height: 370px;">
+            <canvas id="saHistoryChart"></canvas>
+        </div>
+    </section>
+
+    <!-- ======================================================================
+         C. TECHNICAL ANALYSIS
+         ====================================================================== -->
+    <section class="panel" id="sectionTechnicalAnalysis">
+        <div class="panel-header">
+            <div>
+                <h2 class="panel-title">C. Technical Analysis</h2>
+                <p class="text-muted" style="font-size: 0.82rem; margin-top: 2px;">Indicator readings paired with practical trend, momentum, and volatility interpretations.</p>
+            </div>
+        </div>
+        <div id="saIndicatorsGrid" class="sa-indicator-grid"></div>
+    </section>
+
+    <!-- ======================================================================
+         D. COMPANY FINANCIAL INFORMATION
+         ====================================================================== -->
+    <section class="panel" id="sectionFinancials">
+        <div class="panel-header">
+            <div>
+                <h2 class="panel-title">D. Company Financial Information</h2>
+                <p id="finCurrencyNote" class="text-muted" style="font-size: 0.82rem; margin-top: 2px;">Key valuation ratios, profitability, dividends, and financial statement trends in INR (₹).</p>
+            </div>
+        </div>
+
+        <div class="metrics-grid" style="grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); margin-bottom: 20px;" id="finMetricsGrid"></div>
+
+        <div class="sa-two-col">
+            <div>
+                <h4 style="font-size: 0.9rem; font-weight: 700; margin-bottom: 10px; color: var(--text-secondary);">Annual Financial Trends</h4>
+                <div class="table-responsive">
+                    <table class="data-table">
+                        <thead>
+                            <tr><th>Period</th><th>Revenue</th><th>Net Income</th></tr>
+                        </thead>
+                        <tbody id="finAnnualBody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div>
+                <h4 style="font-size: 0.9rem; font-weight: 700; margin-bottom: 10px; color: var(--text-secondary);">Quarterly Financial Trends</h4>
+                <div class="table-responsive">
+                    <table class="data-table">
+                        <thead>
+                            <tr><th>Quarter</th><th>Revenue</th><th>Net Income</th></tr>
+                        </thead>
+                        <tbody id="finQuarterlyBody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ======================================================================
+         E. LATEST COMPANY AND STOCK MARKET NEWS
+         ====================================================================== -->
+    <section class="panel" id="sectionNews">
+        <div class="panel-header">
+            <div>
+                <h2 class="panel-title">E. Latest Company &amp; Stock Market News</h2>
+                <p class="text-muted" style="font-size: 0.82rem; margin-top: 2px;">Recent company-specific articles and developments retrieved from Yahoo Finance.</p>
+            </div>
+        </div>
+        <div id="saNewsContainer" class="sa-news-grid"></div>
+    </section>
+
+    <!-- ======================================================================
+         F. AI STOCK VERDICT (FINAL RECOMMENDATION)
+         ====================================================================== -->
+    <section class="sa-verdict-box" id="sectionAiVerdict">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px; padding-bottom: 18px; border-bottom: 1px solid var(--border-subtle); margin-bottom: 18px;">
+            <div>
+                <div style="font-size: 0.76rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.8px; color: #5859DF; margin-bottom: 4px;">
+                    F. Rule-Based Educational Assessment
+                </div>
+                <h2 style="font-size: 1.45rem; font-weight: 800; color: var(--text-primary); margin: 0;">AI STOCK VERDICT</h2>
+            </div>
+            <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+                <span id="verdictBadge" class="sa-verdict-badge">--</span>
+                <span id="verdictRiskBadge" class="badge badge-manual" style="font-size: 0.85rem; padding: 6px 12px;">Risk: --</span>
+            </div>
+        </div>
+
+        <div style="margin-bottom: 18px;">
+            <div style="font-size: 0.92rem; font-weight: 700; margin-bottom: 6px;">
+                Final Verdict: <span id="verdictFinalLabel" class="font-mono">--</span>
+            </div>
+            <p id="verdictReasoning" style="font-size: 0.94rem; line-height: 1.65; color: var(--text-primary);">--</p>
+        </div>
+
+        <div class="sa-two-col" style="margin-bottom: 18px;">
+            <div style="background: #FFFFFF; border: 1px solid var(--color-profit-border); border-radius: var(--radius-md); padding: 14px 16px;">
+                <h4 style="font-size: 0.85rem; font-weight: 700; text-transform: uppercase; color: var(--color-profit); margin-bottom: 8px;">Positive Factors</h4>
+                <ul id="verdictPositivesList" style="padding-left: 18px; font-size: 0.89rem; line-height: 1.6;"></ul>
+            </div>
+
+            <div style="background: #FFFFFF; border: 1px solid var(--color-loss-border); border-radius: var(--radius-md); padding: 14px 16px;">
+                <h4 style="font-size: 0.85rem; font-weight: 700; text-transform: uppercase; color: var(--color-loss); margin-bottom: 8px;">Negative Factors</h4>
+                <ul id="verdictNegativesList" style="padding-left: 18px; font-size: 0.89rem; line-height: 1.6;"></ul>
+            </div>
+        </div>
+
+        <div class="sa-two-col" style="margin-bottom: 16px;">
+            <div style="background: #FFFFFF; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 14px 16px;">
+                <h4 style="font-size: 0.82rem; font-weight: 700; text-transform: uppercase; color: var(--text-secondary); margin-bottom: 6px;">Short-Term Investment Outlook</h4>
+                <p id="verdictShortOutlook" style="font-size: 0.89rem; line-height: 1.55; margin: 0;">--</p>
+            </div>
+            <div style="background: #FFFFFF; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 14px 16px;">
+                <h4 style="font-size: 0.82rem; font-weight: 700; text-transform: uppercase; color: var(--text-secondary); margin-bottom: 6px;">Long-Term Investment Outlook</h4>
+                <p id="verdictLongOutlook" style="font-size: 0.89rem; line-height: 1.55; margin: 0;">--</p>
+            </div>
+        </div>
+
+        <div id="verdictMissingWrap" style="display: none; background: var(--color-warning-bg); border: 1px solid var(--color-warning-border); border-radius: var(--radius-sm); padding: 10px 14px; font-size: 0.83rem; color: var(--color-warning); margin-bottom: 14px;">
+            <strong>Data Limitations Noted:</strong> <span id="verdictMissingText"></span>
+        </div>
+
+        <div style="font-size: 0.8rem; color: var(--text-muted); line-height: 1.5;">
+            <em>Disclaimer: This AI Stock Verdict is a transparent, rule-based educational assessment computed strictly from currently available market indicators, financials, volatility, and news. It does not execute any automatic orders or constitute personalized financial advice. Decide independently before trading via Buy Stocks.</em>
+        </div>
+    </section>
+
 </div>
 
-<!-- ==========================================================================
-     JAVASCRIPT LOGIC FOR STOCK ANALYSIS PAGE
-     ========================================================================== -->
 <script>
-/**
- * Global State for Stock Analysis
- */
-let currentSelectedSymbol = <?= json_encode($defaultSymbol) ?>;
-let currentSelectedPeriod = '30d';
-let stockChartInstance = null;
-let equityChartInstance = null;
+let saCurrentSymbol = <?= json_encode($initialSymbol) ?>;
+let saCurrentPeriod = '1m';
+let saCachedData = null;
+let saChartInstance = null;
 
-// Snapshots passed from PHP
-const portfolioSnapshots = <?= json_encode($snapshots) ?>;
-
-document.addEventListener('DOMContentLoaded', function () {
-    // 1. Initialise Technical History Chart for default stock
-    if (currentSelectedSymbol) {
-        loadStockHistory(currentSelectedSymbol, currentSelectedPeriod);
-    }
-
-    // 2. Initialise Portfolio Equity Over Time Chart
-    initPortfolioEquityChart();
+document.addEventListener('DOMContentLoaded', () => {
+    loadStockResearch(saCurrentSymbol, saCurrentPeriod);
 });
 
-/**
- * Filter Stock Table by Status (ALL, OPEN, CLOSED)
- */
-function filterStockTable(status, btnElement) {
-    document.querySelectorAll('.table-filter-btn').forEach(b => {
-        b.classList.remove('btn-primary');
-        b.classList.add('btn-secondary');
-    });
-    btnElement.classList.remove('btn-secondary');
-    btnElement.classList.add('btn-primary');
-
-    const rows = document.querySelectorAll('.stock-analysis-row');
-    rows.forEach(row => {
-        const rowStatus = row.getAttribute('data-status');
-        if (status === 'ALL' || rowStatus === status) {
-            row.style.display = '';
-        } else {
-            row.style.display = 'none';
-        }
-    });
+function escHtml(s) {
+    if (s === null || s === undefined) return '';
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-/**
- * Real-time Search in Stock Analysis Table
- */
-function searchStockTable() {
-    const query = document.getElementById('stockTableSearch').value.trim().toLowerCase();
-    const rows = document.querySelectorAll('.stock-analysis-row');
-
-    rows.forEach(row => {
-        const sym = row.getAttribute('data-symbol').toLowerCase();
-        const name = row.getAttribute('data-name').toLowerCase();
-
-        if (query === '' || sym.includes(query) || name.includes(query)) {
-            row.style.display = '';
-        } else {
-            row.style.display = 'none';
-        }
-    });
+function fmtInr(val) {
+    if (val === null || val === undefined || isNaN(val)) return 'Unavailable';
+    const n = Number(val);
+    const sign = n < 0 ? '-' : '';
+    return sign + '₹' + Math.abs(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-/**
- * Select a stock from the table to inspect details
- */
-function selectStockForAnalysis(symbol) {
-    if (!symbol) return;
-    currentSelectedSymbol = symbol;
-
-    // Highlight row
-    document.querySelectorAll('.stock-analysis-row').forEach(r => r.style.backgroundColor = '');
-    const targetRow = document.getElementById('stock-row-' + symbol);
-    if (targetRow) {
-        targetRow.style.backgroundColor = 'rgba(59, 130, 246, 0.12)';
-    }
-
-    // Scroll smoothly to detail section
-    const detailSection = document.getElementById('stockAnalysisDetailSection');
-    if (detailSection) {
-        detailSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-
-    // Update Header Badges
-    document.getElementById('chartStockSymbolBadge').textContent = symbol;
-
-    // Fetch and render data
-    loadStockHistory(symbol, currentSelectedPeriod);
+function fmtLargeInr(val) {
+    if (val === null || val === undefined || isNaN(val)) return 'Unavailable';
+    const n = Number(val);
+    const abs = Math.abs(n);
+    const sign = n < 0 ? '-' : '';
+    if (abs >= 1e12) return sign + '₹' + (abs / 1e12).toFixed(2) + ' Lakh Cr';
+    if (abs >= 1e7) return sign + '₹' + (abs / 1e7).toFixed(2) + ' Cr';
+    if (abs >= 1e5) return sign + '₹' + (abs / 1e5).toFixed(2) + ' L';
+    return fmtInr(n);
 }
 
-/**
- * Set timeframe period for chart (7d, 30d, 90d, 1y)
- */
-function setChartPeriod(period) {
-    currentSelectedPeriod = period;
-
-    document.querySelectorAll('.chart-period-btn').forEach(b => {
-        if (b.getAttribute('data-period') === period) {
-            b.classList.remove('btn-secondary');
-            b.classList.add('btn-primary');
-        } else {
-            b.classList.remove('btn-primary');
-            b.classList.add('btn-secondary');
-        }
-    });
-
-    if (currentSelectedSymbol) {
-        loadStockHistory(currentSelectedSymbol, period);
-    }
+function handleResearchSearchSubmit(e) {
+    e.preventDefault();
+    const q = document.getElementById('researchQueryInput').value.trim();
+    if (!q) return;
+    document.getElementById('saSearchResultsBox').style.display = 'none';
+    loadStockResearch(q, saCurrentPeriod);
 }
 
-function retryLoadSelectedStock() {
-    if (currentSelectedSymbol) {
-        loadStockHistory(currentSelectedSymbol, currentSelectedPeriod);
-    }
-}
-
-/**
- * Fetch historical stock data and render Chart.js + Outlook
- */
-async function loadStockHistory(symbol, period) {
-    const loadingOverlay = document.getElementById('chartLoadingOverlay');
-    const errorOverlay = document.getElementById('chartErrorOverlay');
-
-    loadingOverlay.style.display = 'flex';
-    errorOverlay.style.display = 'none';
-
-    try {
-        const response = await fetch(`api/stock_analysis.php?action=history&symbol=${encodeURIComponent(symbol)}&period=${encodeURIComponent(period)}`);
-        const data = await response.json();
-
-        if (!response.ok || !data.success) {
-            throw new Error(data.error || 'Failed to retrieve stock history.');
-        }
-
-        renderStockHistoryChart(data);
-        renderStockOutlook(data);
-
-        loadingOverlay.style.display = 'none';
-    } catch (err) {
-        loadingOverlay.style.display = 'none';
-        errorOverlay.style.display = 'flex';
-        document.getElementById('chartErrorMessage').textContent = err.message || 'Market data provider connection failed.';
-        console.error('History fetch error:', err);
-    }
-}
-
-/**
- * Render Historical Price Chart with 20-Day and 50-Day Moving Averages
- */
-function renderStockHistoryChart(data) {
-    const sym = data.symbol;
-    const name = data.name || sym;
-    const currSym = '₹';
-    const history = data.history || [];
-    const metrics = data.metrics || {};
-
-    // Update Header Text & Stats
-    document.getElementById('chartStockTitle').textContent = `${name} (${sym})`;
-    let subtitleText = `Historical daily closing prices in INR (₹) over the selected ${data.period.toUpperCase()} period.`;
-    if (data.original_currency && data.original_currency !== 'INR' && data.exchange_rate) {
-        subtitleText += ` Converted from ${data.original_currency} at 1 ${data.original_currency} = ₹${parseFloat(data.exchange_rate).toFixed(2)}.`;
-    }
-    document.getElementById('chartStockSubtitle').textContent = subtitleText;
-
-    // Latest price & changes
-    const latestClose = metrics.latest_close !== null ? `${currSym}${metrics.latest_close.toFixed(2)}` : '--';
-    document.getElementById('chartStatLatestPrice').textContent = latestClose;
-
-    const periodChangePct = metrics.period_change_pct !== undefined ? metrics.period_change_pct : null;
-    const changeElem = document.getElementById('chartStatPeriodChange');
-    if (periodChangePct !== null) {
-        const sign = periodChangePct >= 0 ? '+' : '';
-        changeElem.textContent = `${sign}${periodChangePct.toFixed(2)}%`;
-        changeElem.className = 'font-mono ' + (periodChangePct >= 0 ? 'positive' : 'negative');
-    } else {
-        changeElem.textContent = '--';
-        changeElem.className = 'font-mono text-muted';
-    }
-
-    document.getElementById('chartStatSma20').textContent = metrics.sma20 ? `${currSym}${metrics.sma20.toFixed(2)}` : 'N/A';
-    document.getElementById('chartStatSma50').textContent = metrics.sma50 ? `${currSym}${metrics.sma50.toFixed(2)}` : 'N/A';
-
-    const rsiElem = document.getElementById('chartStatRsi');
-    if (metrics.rsi14 !== null && metrics.rsi14 !== undefined) {
-        rsiElem.textContent = metrics.rsi14.toFixed(1);
-        if (metrics.rsi14 >= 70) {
-            rsiElem.style.color = '#EF4444';
-        } else if (metrics.rsi14 <= 30) {
-            rsiElem.style.color = '#10B981';
-        } else {
-            rsiElem.style.color = '#38BDF8';
-        }
-    } else {
-        rsiElem.textContent = 'N/A';
-        rsiElem.style.color = 'var(--text-muted)';
-    }
-
-    const lastUpdated = data.last_updated ? new Date(data.last_updated).toLocaleString() : 'Not available';
-    document.getElementById('chartStatLastUpdated').textContent = lastUpdated;
-
-    // Prepare chart datasets
-    const labels = history.map(item => item.date);
-    const closePrices = history.map(item => item.close);
-    const sma20Prices = history.map(item => item.sma20);
-    const sma50Prices = history.map(item => item.sma50);
-
-    const ctx = document.getElementById('stockHistoryChart').getContext('2d');
-
-    if (stockChartInstance) {
-        stockChartInstance.destroy();
-    }
-
-    stockChartInstance = new Chart(ctx, {
-        type: 'line',
-        data: {
-            labels: labels,
-            datasets: [
-                {
-                    label: 'Closing Price',
-                    data: closePrices,
-                    borderColor: '#3B82F6',
-                    backgroundColor: 'rgba(59, 130, 246, 0.08)',
-                    borderWidth: 2.2,
-                    fill: true,
-                    tension: 0.15,
-                    pointRadius: history.length > 50 ? 0 : 3,
-                    pointHoverRadius: 6,
-                    pointBackgroundColor: '#3B82F6'
-                },
-                {
-                    label: '20-Day SMA',
-                    data: sma20Prices,
-                    borderColor: '#F59E0B',
-                    borderWidth: 1.8,
-                    borderDash: [5, 4],
-                    fill: false,
-                    tension: 0.2,
-                    pointRadius: 0,
-                    pointHoverRadius: 4
-                },
-                {
-                    label: '50-Day SMA',
-                    data: sma50Prices,
-                    borderColor: '#8B5CF6',
-                    borderWidth: 1.8,
-                    borderDash: [4, 4],
-                    fill: false,
-                    tension: 0.2,
-                    pointRadius: 0,
-                    pointHoverRadius: 4
-                }
-            ]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            interaction: {
-                mode: 'index',
-                intersect: false
-            },
-            plugins: {
-                legend: {
-                    position: 'top',
-                    labels: {
-                        color: '#94A3B8',
-                        font: { family: 'Plus Jakarta Sans', size: 12 },
-                        usePointStyle: true,
-                        boxWidth: 8
-                    }
-                },
-                tooltip: {
-                    backgroundColor: '#1E293B',
-                    titleColor: '#F8FAFC',
-                    bodyColor: '#CBD5E1',
-                    borderColor: '#334155',
-                    borderWidth: 1,
-                    padding: 10,
-                    callbacks: {
-                        label: function (context) {
-                            const val = context.raw;
-                            return val !== null && val !== undefined
-                                ? ` ${context.dataset.label}: ${currSym}${Number(val).toFixed(2)}`
-                                : ` ${context.dataset.label}: Not available`;
-                        }
-                    }
-                }
-            },
-            scales: {
-                x: {
-                    grid: { color: 'rgba(30, 41, 59, 0.4)' },
-                    ticks: {
-                        color: '#64748B',
-                        font: { family: 'JetBrains Mono', size: 10 },
-                        maxTicksLimit: 8
-                    }
-                },
-                y: {
-                    grid: { color: 'rgba(30, 41, 59, 0.5)' },
-                    ticks: {
-                        color: '#64748B',
-                        font: { family: 'JetBrains Mono', size: 11 },
-                        callback: function (val) {
-                            return currSym + Number(val).toFixed(0);
-                        }
-                    }
-                }
-            }
-        }
-    });
-}
-
-/**
- * Render Rule-Based Stock Outlook & Technical Indicators
- */
-function renderStockOutlook(data) {
-    const outlook = data.outlook || {};
-    const metrics = data.metrics || {};
-    const currSym = '₹';
-
-    // 1. Outlook Main Badge
-    const badge = document.getElementById('outlookMainBadge');
-    const signal = outlook.signal || 'INSUFFICIENT_DATA';
-
-    if (signal === 'POSITIVE') {
-        badge.textContent = '🟢 Positive Technical Trend (Bullish)';
-        badge.style.background = 'rgba(16, 185, 129, 0.2)';
-        badge.style.color = '#34D399';
-        badge.style.border = '1px solid rgba(16, 185, 129, 0.5)';
-    } else if (signal === 'NEGATIVE') {
-        badge.textContent = '🔴 Negative Technical Trend (Bearish)';
-        badge.style.background = 'rgba(239, 68, 68, 0.2)';
-        badge.style.color = '#F87171';
-        badge.style.border = '1px solid rgba(239, 68, 68, 0.5)';
-    } else if (signal === 'MIXED') {
-        badge.textContent = '🟡 Mixed Technical Signals (Neutral)';
-        badge.style.background = 'rgba(245, 158, 11, 0.2)';
-        badge.style.color = '#FBBF24';
-        badge.style.border = '1px solid rgba(245, 158, 11, 0.5)';
-    } else {
-        badge.textContent = '⚪ Insufficient Historical Data';
-        badge.style.background = 'rgba(100, 116, 139, 0.2)';
-        badge.style.color = '#94A3B8';
-        badge.style.border = '1px solid rgba(100, 116, 139, 0.5)';
-    }
-
-    // 2. Metrics Cards
-    document.getElementById('outlookSma20Val').textContent = metrics.sma20 ? `${currSym}${metrics.sma20.toFixed(2)}` : 'Not available';
-    document.getElementById('outlookSma50Val').textContent = metrics.sma50 ? `${currSym}${metrics.sma50.toFixed(2)}` : 'Not available';
-    
-    document.getElementById('outlookRsiVal').textContent = metrics.rsi14 ? metrics.rsi14.toFixed(1) : 'Not available';
-    document.getElementById('outlookRsiZone').textContent = outlook.rsi_zone || 'Momentum gauge';
-
-    const change30d = metrics.change_30d_pct !== undefined ? metrics.change_30d_pct : null;
-    const c30Elem = document.getElementById('outlookChange30dVal');
-    if (change30d !== null) {
-        c30Elem.textContent = (change30d >= 0 ? '+' : '') + change30d.toFixed(2) + '%';
-        c30Elem.className = 'metric-value font-mono ' + (change30d >= 0 ? 'positive' : 'negative');
-    } else {
-        c30Elem.textContent = 'Not available';
-        c30Elem.className = 'metric-value font-mono text-muted';
-    }
-
-    const vol = metrics.volatility_annualized !== undefined ? metrics.volatility_annualized : null;
-    document.getElementById('outlookVolatilityVal').textContent = vol !== null ? `${vol.toFixed(1)}%` : 'Not available';
-
-    // 3. Explanation & Limitations
-    document.getElementById('outlookRationaleTitle').textContent = `${data.name || data.symbol} (${data.symbol})`;
-    document.getElementById('outlookExplanationText').textContent = outlook.explanation || 'No outlook assessment available.';
-    document.getElementById('outlookRisksText').textContent = outlook.risks || 'Technical indicators reflect past trading performance only.';
-}
-
-/**
- * Render Portfolio Equity Over Time Chart
- */
-function initPortfolioEquityChart() {
-    const canvas = document.getElementById('portfolioEquityChart');
-    if (!canvas || !portfolioSnapshots || portfolioSnapshots.length === 0) {
+async function findMatchingTickers() {
+    const q = document.getElementById('researchQueryInput').value.trim();
+    const box = document.getElementById('saSearchResultsBox');
+    const list = document.getElementById('saSearchResultsList');
+    if (!q) {
+        alert('Please type a company name or ticker symbol first.');
         return;
     }
 
-    const labels = portfolioSnapshots.map(s => s.snapshot_date);
-    const equities = portfolioSnapshots.map(s => parseFloat(s.total_equity));
+    box.style.display = 'block';
+    list.innerHTML = '<span class="text-muted">Searching Yahoo Finance tickers...</span>';
 
-    const ctx = canvas.getContext('2d');
-    equityChartInstance = new Chart(ctx, {
+    try {
+        const res = await fetch(`api/stock_analysis.php?action=search&q=${encodeURIComponent(q)}`);
+        const data = await res.json();
+        if (!data.success || !data.results || data.results.length === 0) {
+            list.innerHTML = `<span class="text-muted">${escHtml(data.error || 'No matching tickers found.')}</span>`;
+            return;
+        }
+        list.innerHTML = data.results.map(item => `
+            <button type="button" class="sa-result-item" onclick="selectSearchedSymbol('${escHtml(item.symbol)}')">
+                <div style="display: flex; justify-content: space-between; align-items: center;">
+                    <strong class="font-mono" style="color: #3E3FB5;">${escHtml(item.symbol)}</strong>
+                    <span class="badge badge-manual" style="font-size: 0.7rem;">${escHtml(item.exchange || item.type)}</span>
+                </div>
+                <div style="font-size: 0.85rem; margin-top: 4px; color: var(--text-primary);">${escHtml(item.name)}</div>
+                ${item.sector ? `<div class="text-muted" style="font-size: 0.74rem;">${escHtml(item.sector)}</div>` : ''}
+            </button>
+        `).join('');
+    } catch (err) {
+        list.innerHTML = `<span style="color: var(--color-loss);">Search failed: ${escHtml(err.message)}</span>`;
+    }
+}
+
+function selectSearchedSymbol(sym) {
+    document.getElementById('researchQueryInput').value = sym;
+    document.getElementById('saSearchResultsBox').style.display = 'none';
+    loadStockResearch(sym, saCurrentPeriod);
+}
+
+function changeResearchPeriod(period) {
+    saCurrentPeriod = period;
+    document.querySelectorAll('.sa-period-btn').forEach(btn => {
+        if (btn.getAttribute('data-period') === period) {
+            btn.classList.remove('btn-secondary');
+            btn.classList.add('btn-primary');
+        } else {
+            btn.classList.remove('btn-primary');
+            btn.classList.add('btn-secondary');
+        }
+    });
+    if (saCurrentSymbol) {
+        loadStockResearch(saCurrentSymbol, period);
+    }
+}
+
+async function loadStockResearch(queryOrSymbol, period = saCurrentPeriod) {
+    if (!queryOrSymbol) return;
+    saCurrentSymbol = queryOrSymbol;
+    document.getElementById('researchQueryInput').value = queryOrSymbol;
+
+    const loading = document.getElementById('saLoadingBanner');
+    const errBox = document.getElementById('saErrorBanner');
+    const content = document.getElementById('saContentContainer');
+
+    loading.style.display = 'block';
+    errBox.style.display = 'none';
+    content.style.display = 'none';
+
+    try {
+        const res = await fetch(`api/stock_analysis.php?action=research&symbol=${encodeURIComponent(queryOrSymbol)}&period=${encodeURIComponent(period)}`);
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+            throw new Error(data.error || 'Failed to retrieve stock research data.');
+        }
+
+        saCurrentSymbol = data.symbol;
+        document.getElementById('researchQueryInput').value = data.symbol;
+        saCachedData = data;
+
+        renderOverview(data);
+        renderResearchChart(data);
+        renderTechnicals(data);
+        renderFinancials(data);
+        renderNews(data);
+        renderAiVerdict(data);
+
+        const buyLink = document.getElementById('saBuyShortcutLink');
+        const buyWrap = document.getElementById('saBuyShortcutWrap');
+        buyLink.href = `buy.php?symbol=${encodeURIComponent(data.symbol)}`;
+        buyWrap.style.display = 'block';
+
+        loading.style.display = 'none';
+        content.style.display = 'block';
+    } catch (err) {
+        loading.style.display = 'none';
+        errBox.style.display = 'flex';
+        document.getElementById('saErrorMessage').textContent = err.message || 'Market research service unavailable.';
+    }
+}
+
+function renderOverview(data) {
+    const ov = data.overview;
+    document.getElementById('ovCompanyName').textContent = ov.name || data.symbol;
+    document.getElementById('ovSymbolBadge').textContent = ov.symbol;
+    document.getElementById('ovExchangeBadge').textContent = ov.exchange || 'Global Market';
+    document.getElementById('ovSectorIndustry').textContent = [ov.sector, ov.industry].filter(Boolean).join(' • ') || 'Sector / Industry unavailable';
+
+    document.getElementById('ovCurrentPrice').textContent = fmtInr(ov.current_price);
+    const chg = Number(ov.change || 0);
+    const chgPct = Number(ov.change_percent || 0);
+    const sign = chg >= 0 ? '+' : '';
+    const chgEl = document.getElementById('ovDailyChange');
+    chgEl.textContent = `${sign}${fmtInr(chg)} (${sign}${chgPct.toFixed(2)}%)`;
+    chgEl.className = 'font-mono ' + (chg >= 0 ? 'positive' : 'negative');
+
+    const fxNote = document.getElementById('ovFxNote');
+    if (ov.original_currency && ov.original_currency !== 'INR') {
+        fxNote.textContent = `Original: ${ov.original_currency_symbol || ''}${Number(ov.original_price).toFixed(2)} ${ov.original_currency} • Rate: 1 ${ov.original_currency} = ₹${Number(ov.exchange_rate).toFixed(2)}`;
+    } else {
+        fxNote.textContent = 'Native INR listing';
+    }
+
+    document.getElementById('ovMarketCap').textContent = fmtLargeInr(ov.market_cap);
+    document.getElementById('ovDayHighLow').textContent = (ov.day_high !== null && ov.day_low !== null) ? `${fmtInr(ov.day_high)} / ${fmtInr(ov.day_low)}` : 'Unavailable';
+    document.getElementById('ov52WHighLow').textContent = (ov.fifty_two_week_high !== null && ov.fifty_two_week_low !== null) ? `${fmtInr(ov.fifty_two_week_high)} / ${fmtInr(ov.fifty_two_week_low)}` : 'Unavailable';
+    document.getElementById('ovVolume').textContent = ov.volume ? Number(ov.volume).toLocaleString() : 'Unavailable';
+    document.getElementById('ovPrevClose').textContent = fmtInr(ov.previous_close);
+    document.getElementById('ovDescription').textContent = ov.description || 'Company business description unavailable from data provider.';
+}
+
+function redrawChartFromCache() {
+    if (saCachedData) renderResearchChart(saCachedData);
+}
+
+function renderResearchChart(data) {
+    const pts = data.chart || [];
+    const tech = data.technicals || {};
+    const chgPct = tech.period_change_pct;
+    const chgEl = document.getElementById('chartPeriodChange');
+    if (chgPct !== null && chgPct !== undefined) {
+        const sign = chgPct >= 0 ? '+' : '';
+        chgEl.textContent = `Period Return: ${sign}${Number(chgPct).toFixed(2)}%`;
+        chgEl.className = 'font-mono ' + (chgPct >= 0 ? 'positive' : 'negative');
+    } else {
+        chgEl.textContent = '';
+    }
+
+    const datasets = [{
+        label: 'Close (₹)',
+        data: pts.map(p => p.close),
+        borderColor: '#5859DF',
+        backgroundColor: 'rgba(159, 160, 255, 0.16)',
+        borderWidth: 2.4,
+        fill: true,
+        tension: 0.18,
+        pointRadius: pts.length > 60 ? 0 : 2.5
+    }];
+
+    if (document.getElementById('chkSma20').checked && pts.some(p => p.sma20 !== null)) {
+        datasets.push({ label: 'SMA 20', data: pts.map(p => p.sma20), borderColor: '#F59E0B', borderWidth: 1.6, borderDash: [5, 4], fill: false, pointRadius: 0 });
+    }
+    if (document.getElementById('chkSma50').checked && pts.some(p => p.sma50 !== null)) {
+        datasets.push({ label: 'SMA 50', data: pts.map(p => p.sma50), borderColor: '#0D8259', borderWidth: 1.6, borderDash: [4, 4], fill: false, pointRadius: 0 });
+    }
+    if (document.getElementById('chkSma200').checked && pts.some(p => p.sma200 !== null)) {
+        datasets.push({ label: 'SMA 200', data: pts.map(p => p.sma200), borderColor: '#D93838', borderWidth: 1.8, fill: false, pointRadius: 0 });
+    }
+    if (document.getElementById('chkEma20').checked && pts.some(p => p.ema20 !== null)) {
+        datasets.push({ label: 'EMA 20', data: pts.map(p => p.ema20), borderColor: '#0EA5E9', borderWidth: 1.5, fill: false, pointRadius: 0 });
+    }
+    if (document.getElementById('chkBollinger').checked && pts.some(p => p.bb_upper !== null)) {
+        datasets.push({ label: 'BB Upper', data: pts.map(p => p.bb_upper), borderColor: '#94A3B8', borderWidth: 1.2, borderDash: [3, 3], fill: false, pointRadius: 0 });
+        datasets.push({ label: 'BB Lower', data: pts.map(p => p.bb_lower), borderColor: '#94A3B8', borderWidth: 1.2, borderDash: [3, 3], fill: false, pointRadius: 0 });
+    }
+
+    const ctx = document.getElementById('saHistoryChart').getContext('2d');
+    if (saChartInstance) saChartInstance.destroy();
+
+    saChartInstance = new Chart(ctx, {
         type: 'line',
-        data: {
-            labels: labels,
-            datasets: [
-                {
-                    label: 'Portfolio Equity',
-                    data: equities,
-                    borderColor: '#10B981',
-                    backgroundColor: 'rgba(16, 185, 129, 0.1)',
-                    borderWidth: 2.2,
-                    fill: true,
-                    tension: 0.2,
-                    pointRadius: equities.length > 20 ? 0 : 4,
-                    pointHoverRadius: 6,
-                    pointBackgroundColor: '#10B981'
-                }
-            ]
-        },
+        data: { labels: pts.map(p => p.date), datasets },
         options: {
             responsive: true,
             maintainAspectRatio: false,
+            interaction: { mode: 'index', intersect: false },
             plugins: {
-                legend: { display: false },
+                legend: { position: 'top', labels: { usePointStyle: true, boxWidth: 8 } },
                 tooltip: {
-                    backgroundColor: '#1E293B',
-                    titleColor: '#F8FAFC',
-                    bodyColor: '#CBD5E1',
+                    backgroundColor: '#141824',
+                    padding: 10,
                     callbacks: {
-                        label: function (ctx) {
-                            return ` Total Equity: ₹${Number(ctx.raw).toFixed(2)}`;
-                        }
+                        label: (c) => c.raw !== null ? ` ${c.dataset.label}: ${fmtInr(c.raw)}` : ` ${c.dataset.label}: N/A`
                     }
                 }
             },
             scales: {
-                x: {
-                    grid: { color: 'rgba(30, 41, 59, 0.4)' },
-                    ticks: {
-                        color: '#64748B',
-                        font: { family: 'JetBrains Mono', size: 10 },
-                        maxTicksLimit: 7
-                    }
-                },
-                y: {
-                    grid: { color: 'rgba(30, 41, 59, 0.5)' },
-                    ticks: {
-                        color: '#64748B',
-                        font: { family: 'JetBrains Mono', size: 10 },
-                        callback: function (val) {
-                            return '₹' + Number(val).toFixed(0);
-                        }
-                    }
-                }
+                x: { grid: { color: 'rgba(0,0,0,0.04)' }, ticks: { maxTicksLimit: 9, font: { family: 'JetBrains Mono', size: 10 } } },
+                y: { grid: { color: 'rgba(0,0,0,0.05)' }, ticks: { font: { family: 'JetBrains Mono', size: 11 }, callback: (v) => '₹' + Number(v).toLocaleString() } }
             }
         }
     });
+}
+
+function renderTechnicals(data) {
+    const ta = data.technical_analysis || {};
+    const order = ['sma20', 'sma50', 'sma200', 'ema20', 'rsi', 'macd', 'bollinger', 'volatility'];
+    const grid = document.getElementById('saIndicatorsGrid');
+
+    grid.innerHTML = order.map(k => {
+        const item = ta[k];
+        if (!item) return '';
+        const sigCls = item.signal === 'Bullish' ? 'sa-signal-bull' : (item.signal === 'Bearish' ? 'sa-signal-bear' : 'sa-signal-neut');
+        return `
+            <div class="sa-indicator-card">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                    <strong style="font-size: 0.88rem; color: var(--text-primary);">${escHtml(item.label)}</strong>
+                    <span class="badge ${sigCls}">${escHtml(item.signal)}</span>
+                </div>
+                <div class="font-mono" style="font-size: 1.05rem; font-weight: 800; color: #3E3FB5; margin-bottom: 6px;">
+                    ${escHtml(item.value)}
+                </div>
+                <p style="font-size: 0.83rem; color: var(--text-secondary); line-height: 1.5; margin: 0;">
+                    ${escHtml(item.detail)}
+                </p>
+            </div>
+        `;
+    }).join('');
+}
+
+function renderFinancials(data) {
+    const fin = data.financials || {};
+    const grid = document.getElementById('finMetricsGrid');
+    const cards = [
+        ['Revenue (TTM)', fmtLargeInr(fin.revenue)],
+        ['Net Income', fmtLargeInr(fin.net_income)],
+        ['EPS (Trailing)', fin.eps !== null ? fmtInr(fin.eps) : 'Unavailable'],
+        ['P/E Ratio', fin.pe_ratio !== null ? Number(fin.pe_ratio).toFixed(2) + 'x' : 'Unavailable'],
+        ['Debt-to-Equity', fin.debt_to_equity !== null ? Number(fin.debt_to_equity).toFixed(1) + '%' : 'Unavailable'],
+        ['Profit Margin', fin.profit_margins_pct !== null ? Number(fin.profit_margins_pct).toFixed(2) + '%' : 'Unavailable'],
+        ['Dividend Rate / Yield', (fin.dividend_rate !== null || fin.dividend_yield_pct !== null)
+            ? `${fin.dividend_rate !== null ? fmtInr(fin.dividend_rate) : 'N/A'} (${fin.dividend_yield_pct !== null ? Number(fin.dividend_yield_pct).toFixed(2) + '%' : 'N/A'})`
+            : 'No dividend / Unavailable']
+    ];
+
+    grid.innerHTML = cards.map(([lbl, val]) => `
+        <div class="metric-card">
+            <div class="metric-label">${escHtml(lbl)}</div>
+            <div class="metric-value font-mono" style="font-size: 1.08rem;">${escHtml(val)}</div>
+        </div>
+    `).join('');
+
+    const fillTrendBody = (rows, elId) => {
+        const el = document.getElementById(elId);
+        if (!rows || rows.length === 0) {
+            el.innerHTML = '<tr><td colspan="3" class="table-empty">Financial statement trend data unavailable.</td></tr>';
+            return;
+        }
+        el.innerHTML = rows.map(r => `
+            <tr>
+                <td class="font-mono"><strong>${escHtml(r.period)}</strong></td>
+                <td class="font-mono">${escHtml(fmtLargeInr(r.revenue))}</td>
+                <td class="font-mono">${escHtml(fmtLargeInr(r.net_income))}</td>
+            </tr>
+        `).join('');
+    };
+
+    fillTrendBody(fin.annual_trends, 'finAnnualBody');
+    fillTrendBody(fin.quarterly_trends, 'finQuarterlyBody');
+}
+
+function renderNews(data) {
+    const news = data.news || [];
+    const container = document.getElementById('saNewsContainer');
+    if (news.length === 0) {
+        container.innerHTML = '<div class="table-empty" style="grid-column: 1 / -1;">No recent news articles found from Yahoo Finance for this company.</div>';
+        return;
+    }
+
+    container.innerHTML = news.map(n => `
+        <article class="sa-news-card">
+            <div>
+                <div style="display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; font-size: 0.76rem; color: var(--text-muted);">
+                    <strong>${escHtml(n.source || 'Market News')}</strong>
+                    <span>${escHtml(n.published_at || '')}</span>
+                </div>
+                <h4 style="font-size: 0.95rem; font-weight: 700; line-height: 1.4; color: var(--text-primary); margin-bottom: 6px;">
+                    ${escHtml(n.title)}
+                </h4>
+                ${n.summary ? `<p style="font-size: 0.83rem; color: var(--text-secondary); line-height: 1.5; margin: 0;">${escHtml(n.summary)}</p>` : ''}
+            </div>
+            <div>
+                <a href="${escHtml(n.link)}" target="_blank" rel="noopener noreferrer" style="font-size: 0.82rem; font-weight: 700; color: #5859DF; text-decoration: none;">
+                    Read Full Article &rarr;
+                </a>
+            </div>
+        </article>
+    `).join('');
+}
+
+function renderAiVerdict(data) {
+    const v = data.verdict || {};
+    const badge = document.getElementById('verdictBadge');
+    badge.textContent = v.verdict || 'HOLD';
+    badge.className = 'sa-verdict-badge ' + (v.verdict_group === 'BUY' ? 'sa-verdict-buy' : (v.verdict_group === 'AVOID' ? 'sa-verdict-avoid' : 'sa-verdict-hold'));
+
+    document.getElementById('verdictRiskBadge').textContent = `Risk Level: ${v.risk_level || 'Medium'}`;
+    document.getElementById('verdictFinalLabel').textContent = `${v.verdict_group || 'HOLD'} (${v.verdict || 'HOLD'})`;
+    document.getElementById('verdictReasoning').textContent = v.reasoning || '';
+
+    document.getElementById('verdictPositivesList').innerHTML = (v.positive_factors || []).map(p => `<li>${escHtml(p)}</li>`).join('');
+    document.getElementById('verdictNegativesList').innerHTML = (v.negative_factors || []).map(n => `<li>${escHtml(n)}</li>`).join('');
+    document.getElementById('verdictShortOutlook').textContent = v.short_term_outlook || 'Unavailable';
+    document.getElementById('verdictLongOutlook').textContent = v.long_term_outlook || 'Unavailable';
+
+    const missWrap = document.getElementById('verdictMissingWrap');
+    if (v.missing_data && v.missing_data.length > 0) {
+        missWrap.style.display = 'block';
+        document.getElementById('verdictMissingText').textContent = v.missing_data.join(', ') + '.';
+    } else {
+        missWrap.style.display = 'none';
+    }
 }
 </script>
 

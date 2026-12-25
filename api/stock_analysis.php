@@ -7,6 +7,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../includes/functions.php';
+require_once __DIR__ . '/../includes/stock_research.php';
 
 $userId = function_exists('get_current_user_id') ? get_current_user_id() : 1;
 $action = trim($_GET['action'] ?? 'history');
@@ -110,6 +111,31 @@ try {
             'snapshots' => $snapshots,
             'range'     => $range
         ], JSON_PRETTY_PRINT);
+        exit;
+    }
+
+    // 4. Search ANY company name or ticker symbol
+    if ($action === 'search') {
+        $q = trim((string)($_GET['q'] ?? ''));
+        $res = research_search_stocks($q);
+        echo json_encode($res, JSON_PRETTY_PRINT);
+        exit;
+    }
+
+    // 5. Full Market-Wide Stock Research (Overview, Multi-timeframe Graph, Technicals, Financials, News, AI Verdict)
+    if ($action === 'research') {
+        $symbol = trim((string)($_GET['symbol'] ?? ''));
+        $period = trim(strtolower((string)($_GET['period'] ?? '1m')));
+        if ($symbol === '') {
+            http_response_code(400);
+            echo json_encode(['success' => false, 'error' => 'Please enter a stock symbol or company name.']);
+            exit;
+        }
+        $res = research_get_stock_analysis($symbol, $period);
+        if (empty($res['success'])) {
+            http_response_code(404);
+        }
+        echo json_encode($res, JSON_PRETTY_PRINT);
         exit;
     }
 
