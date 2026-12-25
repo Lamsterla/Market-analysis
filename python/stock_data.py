@@ -106,10 +106,47 @@ def get_currency_symbol(currency_code: str) -> str:
         "EUR": "€",
         "GBP": "£",
         "JPY": "¥",
+        "CNY": "¥",
+        "CNH": "¥",
         "CAD": "CA$",
-        "AUD": "AU$"
+        "AUD": "AU$",
+        "HKD": "HK$",
+        "SGD": "S$",
+        "CHF": "CHF ",
+        "KRW": "₩",
+        "SEK": "kr",
+        "NOK": "kr",
+        "DKK": "kr",
+        "ZAR": "R",
+        "ILS": "₪",
+        "BRL": "R$",
+        "MXN": "MX$"
     }
-    return mapping.get(currency_code.upper(), currency_code)
+    return mapping.get((currency_code or "").upper(), (currency_code or "").upper())
+
+
+def normalize_currency_and_divisor(raw_currency, symbol: str = ""):
+    """
+    Normalize Yahoo Finance currency codes and handle subunit currencies
+    (e.g., GBp/GBX -> GBP / 100, ILA -> ILS / 100, ZAc -> ZAR / 100).
+    Returns (iso_currency, divisor, raw_currency) or (None, 1.0, None) if unknown.
+    Never blindly assumes USD.
+    """
+    if isinstance(raw_currency, str) and raw_currency.strip():
+        rc = raw_currency.strip()
+        if rc in ("GBp", "GBX"):
+            return ("GBP", 100.0, rc)
+        if rc == "ILA":
+            return ("ILS", 100.0, rc)
+        if rc == "ZAc":
+            return ("ZAR", 100.0, rc)
+        return (rc.upper(), 1.0, rc)
+
+    sym_up = (symbol or "").strip().upper()
+    if sym_up.endswith(".NS") or sym_up.endswith(".BO"):
+        return ("INR", 1.0, "INR")
+
+    return (None, 1.0, None)
 
 
 def fetch_mock_stock(symbol: str) -> dict:
@@ -150,12 +187,12 @@ def fetch_live_stock(symbol: str) -> dict:
         # Retrieve fast info first (low overhead)
         fast_info = getattr(ticker, "fast_info", None)
         price = None
-        currency = "USD"
+        raw_currency = None
 
         if fast_info:
             try:
                 price = fast_info.get("last_price", None) or fast_info.get("previous_close", None)
-                currency = fast_info.get("currency", "USD") or "USD"
+                raw_currency = fast_info.get("currency", None)
             except Exception:
                 price = None
 
@@ -163,9 +200,14 @@ def fetch_live_stock(symbol: str) -> dict:
         change = 0.0
         change_pct = 0.0
 
-        # If fast info doesn't give price or name, attempt ticker.info
-        if price is None:
+        # Retrieve info when needed for price, name, or currency metadata
+        info = {}
+        try:
             info = ticker.info or {}
+        except Exception:
+            info = {}
+
+        if price is None:
             price = (
                 info.get("currentPrice") or
                 info.get("regularMarketPrice") or
@@ -174,24 +216,22 @@ def fetch_live_stock(symbol: str) -> dict:
                 info.get("ask")
             )
             name = info.get("shortName") or info.get("longName") or sym
-            currency = info.get("currency", currency) or currency
+            if not raw_currency:
+                raw_currency = info.get("currency")
             prev_close = info.get("regularMarketPreviousClose") or info.get("previousClose")
             if price and prev_close:
                 change = float(price) - float(prev_close)
                 change_pct = (change / float(prev_close)) * 100
         else:
-            # Try to get shortName gracefully
-            try:
-                info = ticker.info or {}
-                name = info.get("shortName") or info.get("longName") or sym
-                prev_close = getattr(fast_info, "previous_close", None) or info.get("previousClose")
-                if prev_close and price:
-                    change = float(price) - float(prev_close)
-                    change_pct = (change / float(prev_close)) * 100
-            except Exception:
-                name = sym
+            name = info.get("shortName") or info.get("longName") or sym
+            if not raw_currency:
+                raw_currency = info.get("currency")
+            prev_close = (fast_info.get("previous_close", None) if fast_info else None) or info.get("previousClose")
+            if prev_close and price:
+                change = float(price) - float(prev_close)
+                change_pct = (change / float(prev_close)) * 100
 
-        # If price is still None, attempt history(period='1d')
+        # If price is still None, attempt history(period='5d')
         if price is None or price <= 0:
             hist = ticker.history(period="5d")
             if not hist.empty and "Close" in hist.columns:
@@ -209,8 +249,17 @@ def fetch_live_stock(symbol: str) -> dict:
                 "timestamp": datetime.now(timezone.utc).isoformat()
             }
 
-        price = round(float(price), 2)
-        change = round(float(change), 2)
+        currency, divisor, raw_curr_label = normalize_currency_and_divisor(raw_currency, sym)
+        if not currency:
+            return {
+                "success": False,
+                "symbol": sym,
+                "error": f"Unable to detect currency metadata for '{sym}'.",
+                "timestamp": datetime.now(timezone.utc).isoformat()
+            }
+
+        price = round(float(price) / divisor, 2)
+        change = round(float(change) / divisor, 2)
         change_pct = round(float(change_pct), 2)
 
         return {
@@ -218,7 +267,8 @@ def fetch_live_stock(symbol: str) -> dict:
             "symbol": sym,
             "name": name,
             "price": price,
-            "currency": currency.upper(),
+            "currency": currency,
+            "raw_currency": raw_curr_label,
             "currency_symbol": get_currency_symbol(currency),
             "change": change,
             "change_percent": change_pct,
@@ -420,13 +470,33 @@ def fetch_live_history(symbol: str, period: str = "1y") -> dict:
 
         # Name and currency resolution
         name = sym
-        currency = "INR" if sym.endswith(".NS") or sym.endswith(".BO") else "USD"
+        raw_currency = None
+        try:
+            fast_info = getattr(ticker, "fast_info", None)
+            if fast_info:
+                raw_currency = fast_info.get("currency", None)
+        except Exception:
+            pass
         try:
             info = ticker.info or {}
             name = info.get("shortName") or info.get("longName") or sym
-            currency = info.get("currency", currency) or currency
+            if not raw_currency:
+                raw_currency = info.get("currency")
         except Exception:
             pass
+
+        currency, divisor, raw_curr_label = normalize_currency_and_divisor(raw_currency, sym)
+        if not currency:
+            return {
+                "success": False,
+                "symbol": sym,
+                "error": f"Unable to identify original currency metadata for '{sym}'.",
+                "timestamp": datetime.now(timezone.utc).isoformat()
+            }
+
+        if divisor != 1.0:
+            hist_df = hist_df.copy()
+            hist_df["Close"] = hist_df["Close"] / divisor
 
         analysis = compute_technical_indicators(hist_df, period)
         if not analysis:
@@ -503,15 +573,58 @@ def fetch_mock_history(symbol: str, period: str = "1y") -> dict:
     }
 
 
+def fetch_fx_rate(base_currency: str, target_currency: str = "INR") -> dict:
+    """Fetch live exchange rate from base_currency to target_currency using yfinance FX pair."""
+    base = base_currency.strip().upper()
+    target = target_currency.strip().upper()
+    if base == target:
+        return {"success": True, "base": base, "target": target, "rate": 1.0, "source": "identity"}
+
+    try:
+        import yfinance as yf
+        pair_symbol = f"{base}{target}=X"
+        ticker = yf.Ticker(pair_symbol)
+        rate = None
+        fast_info = getattr(ticker, "fast_info", None)
+        if fast_info:
+            rate = fast_info.get("last_price") or fast_info.get("previous_close")
+        if rate is None or rate <= 0:
+            hist = ticker.history(period="5d")
+            if not hist.empty and "Close" in hist.columns:
+                rate = float(hist["Close"].dropna().iloc[-1])
+
+        if rate is not None and float(rate) > 0:
+            return {
+                "success": True,
+                "base": base,
+                "target": target,
+                "rate": round(float(rate), 6),
+                "source": f"yfinance:{pair_symbol}",
+                "timestamp": datetime.now(timezone.utc).isoformat()
+            }
+        return {"success": False, "base": base, "target": target, "error": f"No FX quote found for {pair_symbol}."}
+    except Exception as e:
+        return {"success": False, "base": base, "target": target, "error": str(e)}
+
+
 def main():
     parser = argparse.ArgumentParser(description="Fetch stock market data via yfinance")
     parser.add_argument("symbol", nargs="?", default="", help="Stock ticker symbol (e.g., AAPL, RELIANCE.NS)")
     parser.add_argument("--batch", help="Comma-separated list of symbols to fetch")
+    parser.add_argument("--fx", help="Fetch exchange rate from CURRENCY to INR (e.g., --fx USD)")
     parser.add_argument("--history", action="store_true", help="Fetch historical data, indicators, and outlook")
     parser.add_argument("--period", default="30d", help="Historical timeframe (7d, 30d, 90d, 1y)")
     parser.add_argument("--mock", action="store_true", help="Force mock data return for testing")
 
     args = parser.parse_args()
+
+    # Mode 0: FX Rate lookup via yfinance
+    if args.fx:
+        result = fetch_fx_rate(args.fx, "INR")
+        print(json.dumps(result, indent=2))
+        if not result.get("success"):
+            sys.exit(1)
+        return
 
     # Mode 1: Historical Data & Technical Analysis
     if args.history:

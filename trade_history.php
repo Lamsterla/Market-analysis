@@ -144,7 +144,15 @@ require_once __DIR__ . '/includes/header.php';
                             <td class="font-mono"><strong><?= htmlspecialchars($t['symbol']) ?></strong></td>
                             <td><?= htmlspecialchars($t['company_name'] ?: $t['symbol']) ?></td>
                             <td class="font-mono"><?= number_format((int)$t['quantity']) ?></td>
-                            <td class="font-mono"><?= format_money((float)$t['price'], $t['currency'] ?? 'INR') ?></td>
+                            <td class="font-mono">
+                                <?= format_money((float)$t['price'], 'INR') ?>
+                                <?php if (!empty($t['original_currency']) && strtoupper((string)$t['original_currency']) !== 'INR' && !empty($t['original_price'])): ?>
+                                    <div class="text-muted" style="font-size: 0.72rem; margin-top: 2px;">
+                                        Orig: <?= htmlspecialchars(get_currency_display_symbol((string)$t['original_currency']) . number_format((float)$t['original_price'], 2) . ' ' . $t['original_currency']) ?>
+                                        (1 <?= htmlspecialchars((string)$t['original_currency']) ?> = ₹<?= number_format((float)($t['exchange_rate'] ?? 1.0), 2) ?>)
+                                    </div>
+                                <?php endif; ?>
+                            </td>
                             <td class="font-mono"><?= format_money((float)$t['total_amount'], $t['currency'] ?? 'INR') ?></td>
                             <td class="font-mono">
                                 <?php if ($t['trade_type'] === 'SELL'): ?>

@@ -135,9 +135,21 @@ require_once __DIR__ . '/includes/header.php';
                             </td>
                             <td><?= htmlspecialchars($pos['company_name']) ?></td>
                             <td class="font-mono"><?= number_format($pos['quantity']) ?></td>
-                            <td class="font-mono"><?= format_money($pos['average_buy_price'], $pos['currency']) ?></td>
+                            <td class="font-mono">
+                                <?= format_money($pos['average_buy_price'], $pos['currency']) ?>
+                                <?php if (!empty($pos['original_currency']) && strtoupper((string)$pos['original_currency']) !== 'INR' && !empty($pos['original_average_buy_price'])): ?>
+                                    <div class="text-muted" style="font-size: 0.72rem; margin-top: 2px;">
+                                        Orig avg: <?= htmlspecialchars(get_currency_display_symbol((string)$pos['original_currency']) . number_format((float)$pos['original_average_buy_price'], 2) . ' ' . $pos['original_currency']) ?>
+                                    </div>
+                                <?php endif; ?>
+                            </td>
                             <td class="font-mono">
                                 <?= format_money($pos['current_price'], $pos['currency']) ?>
+                                <?php if (!empty($pos['original_currency']) && strtoupper((string)$pos['original_currency']) !== 'INR' && !empty($pos['original_current_price'])): ?>
+                                    <div class="text-muted" style="font-size: 0.72rem; margin-top: 2px;">
+                                        Orig: <?= htmlspecialchars(get_currency_display_symbol((string)$pos['original_currency']) . number_format((float)$pos['original_current_price'], 2) . ' @ ₹' . number_format((float)($pos['exchange_rate'] ?? 1.0), 2)) ?>
+                                    </div>
+                                <?php endif; ?>
                             </td>
                             <td class="font-mono"><?= format_money($pos['invested_cost'], $pos['currency']) ?></td>
                             <td class="font-mono"><?= format_money($pos['market_value'], $pos['currency']) ?></td>

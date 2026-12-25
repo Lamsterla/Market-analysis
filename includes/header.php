@@ -42,7 +42,7 @@ try {
 } catch (Throwable $e) {
     // Keep defaults if db offline
 }
-$sidebarCurr = ($sidebarSummary['currency'] ?? 'INR') === 'USD' ? '$' : '₹';
+$sidebarCurr = '₹';
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -58,14 +58,6 @@ $sidebarCurr = ($sidebarSummary['currency'] ?? 'INR') === 'USD' ? '$' : '₹';
     <link rel="stylesheet" href="assets/css/style.css?v=<?= filemtime(__DIR__ . '/../assets/css/style.css') ?>">
 </head>
 <body class="app-body">
-
-    <!-- Top Paper Trading Caution Banner -->
-    <div class="simulation-banner">
-        <div class="banner-content">
-            <span class="banner-badge">SIMULATION ONLY</span>
-            <span>This is strictly a paper-trading system using virtual money and Yahoo Finance market data. No real orders are ever placed.</span>
-        </div>
-    </div>
 
     <!-- App Main Layout Container: Left Sidebar + Right Main Viewport -->
     <div class="app-layout">
@@ -127,6 +119,13 @@ $sidebarCurr = ($sidebarSummary['currency'] ?? 'INR') === 'USD' ? '$' : '₹';
                     </span>
                     <span class="menu-text">Stock Analysis</span>
                     <span class="menu-badge-pro">Pro</span>
+                </a>
+
+                <a href="performance.php" class="menu-link <?= ($currentPage === 'performance.php' || $currentPage === 'stock_performance.php') ? 'active' : '' ?>">
+                    <span class="menu-icon">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V10"></path><path d="M18 20V4"></path><path d="M6 20v-4"></path><circle cx="18" cy="4" r="2"></circle></svg>
+                    </span>
+                    <span class="menu-text">Performance</span>
                 </a>
             </nav>
 

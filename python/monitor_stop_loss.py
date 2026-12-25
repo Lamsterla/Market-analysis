@@ -171,15 +171,15 @@ def main():
             # 2. Retrieve latest quotes
             quotes = fetch_prices_for_symbols(active_positions, force_mock=force_mock)
 
-            # Display prices
+            # Display retrieved quotes in original currency (INR conversion & trigger check executed in PHP)
             for pos in active_positions:
                 sym = pos["symbol"]
                 sl_price = float(pos["stop_loss_price"])
                 quote = quotes.get(sym, {})
                 price = quote.get("price")
+                orig_curr = quote.get("currency", "INR")
                 if price:
-                    status = "TRIGGER PENDING!" if float(price) <= sl_price else "OK"
-                    print(f"     {sym}: Price={price} | Stop-Loss={sl_price} [{status}]")
+                    print(f"     {sym}: Orig={price} {orig_curr} | Stop-Loss Target=₹{sl_price:.2f} [Evaluating in INR...]")
                 else:
                     print(f"     {sym}: Price unavailable (skipping)")
 

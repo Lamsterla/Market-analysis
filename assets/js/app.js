@@ -81,7 +81,7 @@ function renderQuoteCard(quote) {
     const resultsContainer = document.getElementById('searchResultContainer');
     if (!resultsContainer) return;
 
-    const currSym = quote.currency_symbol || (quote.currency === 'USD' ? '$' : '₹');
+    const currSym = '₹';
     const priceFormatted = `${currSym}${parseFloat(quote.price).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
     
     const change = parseFloat(quote.change || 0);
@@ -95,6 +95,14 @@ function renderQuoteCard(quote) {
         ? '<span class="badge badge-manual" style="margin-left: 8px;">MOCK DATA</span>'
         : (quote.is_cached ? '<span class="badge badge-manual" style="margin-left: 8px;">CACHED</span>' : '<span class="badge badge-buy" style="margin-left: 8px;">YAHOO FINANCE</span>');
 
+    let fxMetaHtml = '';
+    if (quote.original_currency && quote.original_currency !== 'INR' && quote.original_price) {
+        const origSym = quote.original_currency_symbol || '';
+        const origFormatted = `${origSym}${parseFloat(quote.original_price).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})} ${escapeHtml(quote.original_currency)}`;
+        const rateFormatted = parseFloat(quote.exchange_rate || 0).toFixed(2);
+        fxMetaHtml = `<div class="quote-time" style="color: var(--text-secondary); margin-top: 3px;">Original: <strong>${origFormatted}</strong> &bull; Rate: 1 ${escapeHtml(quote.original_currency)} = ₹${rateFormatted}</div>`;
+    }
+
     resultsContainer.innerHTML = `
         <div class="quote-card">
             <div class="quote-left">
@@ -103,6 +111,7 @@ function renderQuoteCard(quote) {
                     ${sourceBadge}
                 </div>
                 <div class="quote-name">${escapeHtml(quote.name || quote.symbol)}</div>
+                ${fxMetaHtml}
                 <div class="quote-time">Last updated: ${escapeHtml(quote.timestamp || new Date().toLocaleTimeString())}</div>
             </div>
             <div class="quote-right">

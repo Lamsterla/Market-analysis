@@ -13,7 +13,7 @@ require_once __DIR__ . '/auth.php';
  * Format monetary amounts with symbol
  */
 function format_money(float $amount, string $currency = 'INR'): string {
-    $sym = ($currency === 'INR' || $currency === '₹') ? '₹' : '$';
+    $sym = '₹';
     $isNegative = $amount < 0;
     $absAmount = abs($amount);
 
@@ -50,6 +50,427 @@ function get_python_command(): string {
         return '"' . $localPy312 . '"';
     }
     return 'python';
+}
+
+/**
+ * Ensure multi-currency columns and exchange_rates table exist in PostgreSQL and SQLite
+ */
+function ensure_currency_schema(PDO $pdo): void {
+    static $ensured = false;
+    if ($ensured) {
+        return;
+    }
+
+    $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+    if ($driver === 'sqlite') {
+        $pdo->exec("
+            CREATE TABLE IF NOT EXISTS exchange_rates (
+                base_currency VARCHAR(10) NOT NULL,
+                target_currency VARCHAR(10) NOT NULL DEFAULT 'INR',
+                rate NUMERIC(18, 6) NOT NULL,
+                source VARCHAR(100) NOT NULL DEFAULT 'open.er-api.com',
+                fetched_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                expires_at DATETIME NOT NULL,
+                PRIMARY KEY (base_currency, target_currency)
+            )
+        ");
+
+        $colSpecs = [
+            'positions'   => [
+                'original_currency'          => "VARCHAR(10) NOT NULL DEFAULT 'INR'",
+                'original_average_buy_price' => "NUMERIC(15, 2) DEFAULT NULL",
+                'exchange_rate'              => "NUMERIC(18, 6) NOT NULL DEFAULT 1.0"
+            ],
+            'trades'      => [
+                'original_currency' => "VARCHAR(10) NOT NULL DEFAULT 'INR'",
+                'original_price'    => "NUMERIC(15, 2) DEFAULT NULL",
+                'exchange_rate'     => "NUMERIC(18, 6) NOT NULL DEFAULT 1.0",
+                'converted_price'   => "NUMERIC(15, 2) DEFAULT NULL"
+            ],
+            'price_cache' => [
+                'original_currency' => "VARCHAR(10) NOT NULL DEFAULT 'INR'",
+                'original_price'    => "NUMERIC(15, 2) DEFAULT NULL",
+                'exchange_rate'     => "NUMERIC(18, 6) NOT NULL DEFAULT 1.0"
+            ]
+        ];
+
+        foreach ($colSpecs as $tbl => $cols) {
+            $existing = $pdo->query("PRAGMA table_info({$tbl})")->fetchAll(PDO::FETCH_COLUMN, 1);
+            foreach ($cols as $colName => $colDef) {
+                if (!in_array($colName, $existing, true)) {
+                    $pdo->exec("ALTER TABLE {$tbl} ADD COLUMN {$colName} {$colDef}");
+                }
+            }
+        }
+    } else {
+        $pdo->exec("
+            CREATE TABLE IF NOT EXISTS exchange_rates (
+                base_currency VARCHAR(10) NOT NULL,
+                target_currency VARCHAR(10) NOT NULL DEFAULT 'INR',
+                rate NUMERIC(18, 6) NOT NULL CHECK (rate > 0),
+                source VARCHAR(100) NOT NULL DEFAULT 'open.er-api.com',
+                fetched_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+                PRIMARY KEY (base_currency, target_currency)
+            );
+            ALTER TABLE positions ADD COLUMN IF NOT EXISTS original_currency VARCHAR(10) NOT NULL DEFAULT 'INR';
+            ALTER TABLE positions ADD COLUMN IF NOT EXISTS original_average_buy_price NUMERIC(15, 2) DEFAULT NULL;
+            ALTER TABLE positions ADD COLUMN IF NOT EXISTS exchange_rate NUMERIC(18, 6) NOT NULL DEFAULT 1.0;
+            ALTER TABLE trades ADD COLUMN IF NOT EXISTS original_currency VARCHAR(10) NOT NULL DEFAULT 'INR';
+            ALTER TABLE trades ADD COLUMN IF NOT EXISTS original_price NUMERIC(15, 2) DEFAULT NULL;
+            ALTER TABLE trades ADD COLUMN IF NOT EXISTS exchange_rate NUMERIC(18, 6) NOT NULL DEFAULT 1.0;
+            ALTER TABLE trades ADD COLUMN IF NOT EXISTS converted_price NUMERIC(15, 2) DEFAULT NULL;
+            ALTER TABLE price_cache ADD COLUMN IF NOT EXISTS original_currency VARCHAR(10) NOT NULL DEFAULT 'INR';
+            ALTER TABLE price_cache ADD COLUMN IF NOT EXISTS original_price NUMERIC(15, 2) DEFAULT NULL;
+            ALTER TABLE price_cache ADD COLUMN IF NOT EXISTS exchange_rate NUMERIC(18, 6) NOT NULL DEFAULT 1.0;
+        ");
+    }
+
+    $ensured = true;
+}
+
+/**
+ * Return original display symbol for a currency ISO code (for audit metadata display)
+ */
+function get_currency_display_symbol(string $currencyCode): string {
+    $map = [
+        'INR' => '₹',
+        'USD' => '$',
+        'EUR' => '€',
+        'GBP' => '£',
+        'JPY' => '¥',
+        'CNY' => '¥',
+        'CNH' => '¥',
+        'CAD' => 'CA$',
+        'AUD' => 'AU$',
+        'HKD' => 'HK$',
+        'SGD' => 'S$',
+        'CHF' => 'CHF ',
+        'KRW' => '₩',
+        'ZAR' => 'R',
+        'ILS' => '₪',
+    ];
+    $code = strtoupper(trim($currencyCode));
+    return $map[$code] ?? ($code !== '' ? $code . ' ' : '');
+}
+
+/**
+ * Perform HTTP GET request returning decoded JSON or null
+ */
+function fx_http_get_json(string $url, int $timeoutSec = 6): ?array {
+    $raw = null;
+    if (function_exists('curl_init')) {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT        => $timeoutSec,
+            CURLOPT_CONNECTTIMEOUT => 4,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_USERAGENT      => 'StockPlus/1.0'
+        ]);
+        $res = curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        if (is_string($res) && $code >= 200 && $code < 300) {
+            $raw = $res;
+        }
+    }
+
+    if ($raw === null) {
+        $ctx = stream_context_create([
+            'http' => [
+                'timeout'    => $timeoutSec,
+                'user_agent' => 'StockPlus/1.0'
+            ]
+        ]);
+        $res = @file_get_contents($url, false, $ctx);
+        if (is_string($res)) {
+            $raw = $res;
+        }
+    }
+
+    if ($raw === null) {
+        return null;
+    }
+    $decoded = json_decode($raw, true);
+    return is_array($decoded) ? $decoded : null;
+}
+
+/**
+ * Fetch live FX rates to INR from external APIs (never hardcoded)
+ * Returns ['success' => bool, 'rates' => [CURR => float_rate_to_inr], 'source' => string, 'error' => ?string]
+ */
+function fetch_live_exchange_rates_to_inr(?string $specificCurrency = null): array {
+    // 1. Primary API: open.er-api.com (single call caches 160+ currencies relative to INR)
+    $data = fx_http_get_json('https://open.er-api.com/v6/latest/INR', 6);
+    if (is_array($data) && ($data['result'] ?? '') === 'success' && !empty($data['rates']) && is_array($data['rates'])) {
+        $ratesToInr = [];
+        foreach ($data['rates'] as $code => $inrToCurr) {
+            $val = (float)$inrToCurr;
+            if ($val > 0) {
+                $ratesToInr[strtoupper((string)$code)] = round(1.0 / $val, 6);
+            }
+        }
+        $ratesToInr['INR'] = 1.0;
+        if ($specificCurrency === null || isset($ratesToInr[strtoupper($specificCurrency)])) {
+            return [
+                'success' => true,
+                'rates'   => $ratesToInr,
+                'source'  => 'open.er-api.com'
+            ];
+        }
+    }
+
+    // 2. Secondary API: Frankfurter (European Central Bank rates)
+    if ($specificCurrency !== null) {
+        $curr = strtoupper(trim($specificCurrency));
+        $frank = fx_http_get_json("https://api.frankfurter.app/latest?from=" . urlencode($curr) . "&to=INR", 6);
+        if (is_array($frank) && !empty($frank['rates']['INR']) && (float)$frank['rates']['INR'] > 0) {
+            return [
+                'success' => true,
+                'rates'   => [$curr => round((float)$frank['rates']['INR'], 6)],
+                'source'  => 'api.frankfurter.app'
+            ];
+        }
+    }
+
+    // 3. Tertiary fallback: Yahoo Finance FX pair via Python yfinance
+    if ($specificCurrency !== null) {
+        $curr = strtoupper(trim($specificCurrency));
+        $pythonCmd = get_python_command();
+        $scriptPath = dirname(__DIR__) . '/python/stock_data.py';
+        if (file_exists($scriptPath)) {
+            $cmd = "{$pythonCmd} " . escapeshellarg($scriptPath) . " --fx " . escapeshellarg($curr);
+            $out = @shell_exec($cmd);
+            $fxData = json_decode((string)$out, true);
+            if (is_array($fxData) && !empty($fxData['success']) && (float)($fxData['rate'] ?? 0) > 0) {
+                return [
+                    'success' => true,
+                    'rates'   => [$curr => round((float)$fxData['rate'], 6)],
+                    'source'  => (string)($fxData['source'] ?? 'yfinance')
+                ];
+            }
+        }
+    }
+
+    return [
+        'success' => false,
+        'rates'   => [],
+        'error'   => 'Unable to reach live exchange-rate APIs.'
+    ];
+}
+
+/**
+ * Get exchange rate from a source currency to INR, with DB caching & periodic refresh
+ */
+function get_exchange_rate_to_inr(string $fromCurrency, bool $forceRefresh = false): array {
+    static $memCache = [];
+
+    $base = strtoupper(trim($fromCurrency));
+    if ($base === '') {
+        return ['success' => false, 'error' => 'Stock currency metadata is missing.'];
+    }
+    if ($base === 'INR') {
+        return [
+            'success'         => true,
+            'base_currency'   => 'INR',
+            'target_currency' => 'INR',
+            'rate'            => 1.0,
+            'source'          => 'identity',
+            'is_cached'       => false,
+            'is_stale'        => false,
+            'fetched_at'      => date('c')
+        ];
+    }
+
+    if (!$forceRefresh && isset($memCache[$base])) {
+        return $memCache[$base];
+    }
+
+    $ttlSeconds = (int)(getenv('FX_CACHE_TTL_SECONDS') ?: 3600); // 1 hour cache
+    $pdo = null;
+    $staleFallback = null;
+
+    try {
+        $pdo = get_db_connection();
+        ensure_currency_schema($pdo);
+
+        $stmt = $pdo->prepare("
+            SELECT rate, source, fetched_at, expires_at
+            FROM exchange_rates
+            WHERE base_currency = :base AND target_currency = 'INR'
+            LIMIT 1
+        ");
+        $stmt->execute(['base' => $base]);
+        $row = $stmt->fetch();
+
+        if ($row && (float)$row['rate'] > 0) {
+            $expTs = !empty($row['expires_at']) ? strtotime((string)$row['expires_at']) : 0;
+            if (!$forceRefresh && $expTs > time()) {
+                $res = [
+                    'success'         => true,
+                    'base_currency'   => $base,
+                    'target_currency' => 'INR',
+                    'rate'            => (float)$row['rate'],
+                    'source'          => (string)$row['source'],
+                    'is_cached'       => true,
+                    'is_stale'        => false,
+                    'fetched_at'      => (string)$row['fetched_at']
+                ];
+                $memCache[$base] = $res;
+                return $res;
+            }
+            $staleFallback = $row;
+        }
+    } catch (Throwable $e) {
+        // Continue to live API if DB read failed
+    }
+
+    // Fetch live exchange rates
+    $live = fetch_live_exchange_rates_to_inr($base);
+    if (!empty($live['success']) && isset($live['rates'][$base]) && (float)$live['rates'][$base] > 0) {
+        $rate = (float)$live['rates'][$base];
+        $source = (string)$live['source'];
+        $fetchedAt = date('c');
+
+        // Persist fetched rates into exchange_rates cache table
+        if ($pdo !== null) {
+            try {
+                $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+                $expExpr = ($driver === 'pgsql')
+                    ? "CURRENT_TIMESTAMP + INTERVAL '{$ttlSeconds} seconds'"
+                    : "datetime('now', '+{$ttlSeconds} seconds')";
+
+                $upsertSql = "
+                    INSERT INTO exchange_rates (base_currency, target_currency, rate, source, fetched_at, expires_at)
+                    VALUES (:base, 'INR', :rate, :source, CURRENT_TIMESTAMP, {$expExpr})
+                    ON CONFLICT (base_currency, target_currency) DO UPDATE
+                    SET rate = EXCLUDED.rate,
+                        source = EXCLUDED.source,
+                        fetched_at = CURRENT_TIMESTAMP,
+                        expires_at = EXCLUDED.expires_at
+                ";
+                $upStmt = $pdo->prepare($upsertSql);
+
+                // Cache all returned rates at once to avoid repeated API requests
+                $nowIso = date('c');
+                foreach ($live['rates'] as $code => $rVal) {
+                    if ($rVal > 0 && strlen($code) <= 10) {
+                        $upStmt->execute([
+                            'base'   => $code,
+                            'rate'   => $rVal,
+                            'source' => $source
+                        ]);
+                        $memCache[$code] = [
+                            'success'         => true,
+                            'base_currency'   => $code,
+                            'target_currency' => 'INR',
+                            'rate'            => (float)$rVal,
+                            'source'          => $source,
+                            'is_cached'       => false,
+                            'is_stale'        => false,
+                            'fetched_at'      => $nowIso
+                        ];
+                    }
+                }
+            } catch (Throwable $e) {
+                // Non-fatal if cache write fails
+            }
+        }
+
+        $res = [
+            'success'         => true,
+            'base_currency'   => $base,
+            'target_currency' => 'INR',
+            'rate'            => $rate,
+            'source'          => $source,
+            'is_cached'       => false,
+            'is_stale'        => false,
+            'fetched_at'      => $fetchedAt
+        ];
+        $memCache[$base] = $res;
+        return $res;
+    }
+
+    // Live FX unavailable: fallback to last valid cached rate if present in DB
+    if ($staleFallback && (float)$staleFallback['rate'] > 0) {
+        $res = [
+            'success'         => true,
+            'base_currency'   => $base,
+            'target_currency' => 'INR',
+            'rate'            => (float)$staleFallback['rate'],
+            'source'          => (string)$staleFallback['source'] . ' (cached)',
+            'is_cached'       => true,
+            'is_stale'        => true,
+            'fetched_at'      => (string)$staleFallback['fetched_at']
+        ];
+        $memCache[$base] = $res;
+        return $res;
+    }
+
+    return [
+        'success' => false,
+        'error'   => "Live exchange rate for {$base} to INR is currently unavailable. Please check your internet connection and try again."
+    ];
+}
+
+/**
+ * Convert a raw stock quote payload (in original currency) into INR
+ */
+function convert_quote_to_inr(array $quote): array {
+    if (empty($quote['success'])) {
+        return $quote;
+    }
+
+    // If quote was already explicitly converted to INR, preserve as-is
+    if (!empty($quote['converted_to_inr'])) {
+        return $quote;
+    }
+
+    $origCurrency = strtoupper(trim((string)($quote['currency'] ?? '')));
+    if ($origCurrency === '') {
+        return [
+            'success' => false,
+            'symbol'  => $quote['symbol'] ?? '',
+            'error'   => 'Unable to convert stock price: missing currency metadata.'
+        ];
+    }
+
+    $origPrice = isset($quote['price']) ? (float)$quote['price'] : 0.0;
+    if ($origPrice <= 0) {
+        return $quote;
+    }
+
+    $fx = get_exchange_rate_to_inr($origCurrency);
+    if (empty($fx['success']) || empty($fx['rate']) || (float)$fx['rate'] <= 0) {
+        return [
+            'success'           => false,
+            'symbol'            => $quote['symbol'] ?? '',
+            'original_currency' => $origCurrency,
+            'original_price'    => $origPrice,
+            'error'             => $fx['error'] ?? "Exchange rate unavailable for {$origCurrency} to INR."
+        ];
+    }
+
+    $rate = (float)$fx['rate'];
+    $origChange = (float)($quote['change'] ?? 0.0);
+
+    $quote['original_price'] = round($origPrice, 2);
+    $quote['original_currency'] = $origCurrency;
+    $quote['original_currency_symbol'] = $quote['currency_symbol'] ?? get_currency_display_symbol($origCurrency);
+    $quote['original_change'] = round($origChange, 2);
+    $quote['exchange_rate'] = $rate;
+    $quote['fx_source'] = $fx['source'] ?? 'exchange_rates';
+    $quote['fx_is_stale'] = !empty($fx['is_stale']);
+    $quote['fx_timestamp'] = $fx['fetched_at'] ?? date('c');
+
+    $quote['price'] = round($origPrice * $rate, 2);
+    $quote['change'] = round($origChange * $rate, 2);
+    $quote['currency'] = 'INR';
+    $quote['currency_symbol'] = '₹';
+    $quote['converted_to_inr'] = true;
+
+    return $quote;
 }
 
 /**
@@ -109,18 +530,26 @@ function get_stock_quote(string $symbol, bool $forceMock = false): array {
 
     $data = json_decode((string)$stdout, true);
     if (is_array($data) && isset($data['success'])) {
-        if ($data['success'] && isset($data['price']) && (float)$data['price'] > 0) {
-            // Cache latest price in database if connection is alive
+        if (!empty($data['success']) && isset($data['price']) && (float)$data['price'] > 0) {
+            $converted = convert_quote_to_inr($data);
+            if (empty($converted['success'])) {
+                return $converted;
+            }
+            // Cache converted INR price + original currency audit metadata
             try {
                 cache_stock_price(
                     $symbol,
-                    $data['name'] ?? $symbol,
-                    (float)$data['price'],
-                    $data['currency'] ?? 'INR'
+                    $converted['name'] ?? $symbol,
+                    (float)$converted['price'],
+                    'INR',
+                    (float)($converted['original_price'] ?? $converted['price']),
+                    (string)($converted['original_currency'] ?? 'INR'),
+                    (float)($converted['exchange_rate'] ?? 1.0)
                 );
             } catch (Throwable $e) {
                 // Silently ignore cache error so UI does not break
             }
+            return $converted;
         }
         return $data;
     }
@@ -129,18 +558,44 @@ function get_stock_quote(string $symbol, bool $forceMock = false): array {
     try {
         $cached = get_cached_stock_price($symbol);
         if ($cached) {
+            $origCurr = strtoupper((string)($cached['original_currency'] ?? $cached['currency'] ?? 'INR'));
+            $origPrice = isset($cached['original_price']) && $cached['original_price'] !== null
+                ? (float)$cached['original_price']
+                : (float)$cached['price'];
+            $rate = (float)($cached['exchange_rate'] ?? 1.0);
+            $inrPrice = (float)$cached['price'];
+
+            if ($origCurr !== 'INR' && $origPrice > 0) {
+                $fx = get_exchange_rate_to_inr($origCurr);
+                if (!empty($fx['success']) && (float)($fx['rate'] ?? 0) > 0) {
+                    $rate = (float)$fx['rate'];
+                    $inrPrice = round($origPrice * $rate, 2);
+                } elseif ($rate <= 0) {
+                    return [
+                        'success' => false,
+                        'symbol'  => $symbol,
+                        'error'   => $fx['error'] ?? "Missing exchange rate for {$origCurr} to INR."
+                    ];
+                }
+            }
+
             return [
-                'success'         => true,
-                'symbol'          => $symbol,
-                'name'            => $cached['company_name'] ?: $symbol,
-                'price'           => (float)$cached['price'],
-                'currency'        => $cached['currency'] ?: 'INR',
-                'currency_symbol' => ($cached['currency'] === 'USD') ? '$' : '₹',
-                'change'          => 0.0,
-                'change_percent'  => 0.0,
-                'is_cached'       => true,
-                'timestamp'       => $cached['last_updated'],
-                'message'         => 'Retrieved from local cache (Live network unavailable)'
+                'success'                  => true,
+                'symbol'                   => $symbol,
+                'name'                     => $cached['company_name'] ?: $symbol,
+                'price'                    => $inrPrice,
+                'currency'                 => 'INR',
+                'currency_symbol'          => '₹',
+                'original_price'           => $origPrice,
+                'original_currency'        => $origCurr,
+                'original_currency_symbol' => get_currency_display_symbol($origCurr),
+                'exchange_rate'            => $rate,
+                'converted_to_inr'         => true,
+                'change'                   => 0.0,
+                'change_percent'           => 0.0,
+                'is_cached'                => true,
+                'timestamp'                => $cached['last_updated'],
+                'message'                  => 'Retrieved from local cache (Live network unavailable)'
             ];
         }
     } catch (Throwable $e) {
@@ -180,6 +635,11 @@ function get_batch_stock_quotes(array $symbols, bool $forceMock = false): array 
     $data = json_decode((string)$stdout, true);
 
     if (is_array($data) && !empty($data['batch'])) {
+        foreach ($data['batch'] as $symKey => $q) {
+            if (is_array($q)) {
+                $data['batch'][$symKey] = convert_quote_to_inr($q);
+            }
+        }
         return $data['batch'];
     }
 
@@ -194,22 +654,37 @@ function get_batch_stock_quotes(array $symbols, bool $forceMock = false): array 
 /**
  * Cache stock price in price_cache table
  */
-function cache_stock_price(string $symbol, string $name, float $price, string $currency): void {
+function cache_stock_price(
+    string $symbol,
+    string $name,
+    float $price,
+    string $currency,
+    ?float $originalPrice = null,
+    ?string $originalCurrency = null,
+    float $exchangeRate = 1.0
+): void {
     $pdo = get_db_connection();
-    $sql = "INSERT INTO price_cache (symbol, company_name, price, currency, last_updated)
-            VALUES (:symbol, :name, :price, :currency, CURRENT_TIMESTAMP)
+    ensure_currency_schema($pdo);
+    $sql = "INSERT INTO price_cache (symbol, company_name, price, currency, original_price, original_currency, exchange_rate, last_updated)
+            VALUES (:symbol, :name, :price, :currency, :orig_price, :orig_curr, :fx_rate, CURRENT_TIMESTAMP)
             ON CONFLICT (symbol) DO UPDATE
             SET price = EXCLUDED.price,
                 company_name = EXCLUDED.company_name,
                 currency = EXCLUDED.currency,
+                original_price = EXCLUDED.original_price,
+                original_currency = EXCLUDED.original_currency,
+                exchange_rate = EXCLUDED.exchange_rate,
                 last_updated = CURRENT_TIMESTAMP";
 
     $stmt = $pdo->prepare($sql);
     $stmt->execute([
-        'symbol'   => $symbol,
-        'name'     => $name,
-        'price'    => $price,
-        'currency' => $currency
+        'symbol'     => $symbol,
+        'name'       => $name,
+        'price'      => $price,
+        'currency'   => $currency,
+        'orig_price' => $originalPrice ?? $price,
+        'orig_curr'  => $originalCurrency ?: $currency,
+        'fx_rate'    => $exchangeRate > 0 ? $exchangeRate : 1.0
     ]);
 }
 
@@ -297,11 +772,19 @@ function get_open_positions(?int $userId = null): array {
         $quoteSuccess = false;
         $companyName = $pos['company_name'] ?: $sym;
 
+        $origCurrentPrice = null;
+        $liveFxRate = (float)($pos['exchange_rate'] ?? 1.0);
         if (isset($quotes[$sym]) && !empty($quotes[$sym]['success']) && (float)$quotes[$sym]['price'] > 0) {
             $currentPrice = (float)$quotes[$sym]['price'];
             $quoteSuccess = true;
             if (!empty($quotes[$sym]['name'])) {
                 $companyName = $quotes[$sym]['name'];
+            }
+            if (isset($quotes[$sym]['original_price'])) {
+                $origCurrentPrice = (float)$quotes[$sym]['original_price'];
+            }
+            if (isset($quotes[$sym]['exchange_rate'])) {
+                $liveFxRate = (float)$quotes[$sym]['exchange_rate'];
             }
         }
 
@@ -310,21 +793,25 @@ function get_open_positions(?int $userId = null): array {
         $unrealisedPnlPercent = $investedCost > 0 ? round(($unrealisedPnl / $investedCost) * 100, 2) : 0.0;
 
         $results[] = [
-            'id'                     => (int)$pos['id'],
-            'symbol'                 => $sym,
-            'company_name'           => $companyName,
-            'quantity'               => $qty,
-            'average_buy_price'      => $avgBuy,
-            'current_price'          => $currentPrice,
-            'invested_cost'          => $investedCost,
-            'market_value'           => $marketValue,
-            'unrealised_pnl'         => $unrealisedPnl,
-            'unrealised_pnl_percent' => $unrealisedPnlPercent,
-            'stop_loss_price'        => $pos['stop_loss_price'] !== null ? (float)$pos['stop_loss_price'] : null,
-            'stop_loss_percent'      => $pos['stop_loss_percent'] !== null ? (float)$pos['stop_loss_percent'] : null,
-            'currency'               => $pos['currency'] ?: 'INR',
-            'quote_success'          => $quoteSuccess,
-            'updated_at'             => $pos['updated_at']
+            'id'                         => (int)$pos['id'],
+            'symbol'                     => $sym,
+            'company_name'               => $companyName,
+            'quantity'                   => $qty,
+            'average_buy_price'          => $avgBuy,
+            'current_price'              => $currentPrice,
+            'invested_cost'              => $investedCost,
+            'market_value'               => $marketValue,
+            'unrealised_pnl'             => $unrealisedPnl,
+            'unrealised_pnl_percent'     => $unrealisedPnlPercent,
+            'stop_loss_price'            => $pos['stop_loss_price'] !== null ? (float)$pos['stop_loss_price'] : null,
+            'stop_loss_percent'          => $pos['stop_loss_percent'] !== null ? (float)$pos['stop_loss_percent'] : null,
+            'currency'                   => 'INR',
+            'original_currency'          => $pos['original_currency'] ?? ($pos['currency'] ?: 'INR'),
+            'original_average_buy_price' => isset($pos['original_average_buy_price']) && $pos['original_average_buy_price'] !== null ? (float)$pos['original_average_buy_price'] : null,
+            'original_current_price'     => $origCurrentPrice,
+            'exchange_rate'              => $liveFxRate,
+            'quote_success'              => $quoteSuccess,
+            'updated_at'                 => $pos['updated_at']
         ];
     }
 
@@ -418,7 +905,13 @@ function execute_buy_stock(
 
     $executionPrice = round((float)$quote['price'], 2);
     $companyName = !empty($quote['name']) ? $quote['name'] : $symbol;
-    $currency = !empty($quote['currency']) ? $quote['currency'] : 'INR';
+    $currency = 'INR';
+    $origCurrency = strtoupper((string)($quote['original_currency'] ?? 'INR'));
+    $origPrice = round((float)($quote['original_price'] ?? $executionPrice), 2);
+    $fxRate = (float)($quote['exchange_rate'] ?? 1.0);
+    if ($fxRate <= 0) {
+        $fxRate = 1.0;
+    }
     $totalCost = round($quantity * $executionPrice, 2);
 
     // Calculate Stop-Loss Price if configured
@@ -444,6 +937,7 @@ function execute_buy_stock(
 
     // 2. Perform Atomic Database Transaction
     $pdo = get_db_connection();
+    ensure_currency_schema($pdo);
     $pdo->beginTransaction();
 
     try {
@@ -493,6 +987,11 @@ function execute_buy_stock(
             $newQty = $oldQty + $quantity;
             $newAvgPrice = round((($oldQty * $oldAvg) + ($quantity * $executionPrice)) / $newQty, 2);
 
+            $oldOrigAvg = isset($existingPos['original_average_buy_price']) && $existingPos['original_average_buy_price'] !== null
+                ? (float)$existingPos['original_average_buy_price']
+                : $oldAvg;
+            $newOrigAvg = round((($oldQty * $oldOrigAvg) + ($quantity * $origPrice)) / $newQty, 2);
+
             // Keep stop loss if already set, or update if specified in new order
             $finalSlPrice = $stopLossPrice !== null ? $stopLossPrice : $existingPos['stop_loss_price'];
             $finalSlPct = $stopLossPercent !== null ? $stopLossPercent : $existingPos['stop_loss_percent'];
@@ -503,6 +1002,10 @@ function execute_buy_stock(
                     stop_loss_price = :sl_price,
                     stop_loss_percent = :sl_pct,
                     company_name = :cname,
+                    currency = 'INR',
+                    original_currency = :orig_curr,
+                    original_average_buy_price = :orig_avg,
+                    exchange_rate = :fx_rate,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = :id");
             $updPos->execute([
@@ -511,12 +1014,15 @@ function execute_buy_stock(
                 'sl_price'  => $finalSlPrice,
                 'sl_pct'    => $finalSlPct,
                 'cname'     => $companyName,
+                'orig_curr' => $origCurrency,
+                'orig_avg'  => $newOrigAvg,
+                'fx_rate'   => $fxRate,
                 'id'        => $existingPos['id']
             ]);
         } else {
             $insPos = $pdo->prepare("INSERT INTO positions
-                (user_id, symbol, company_name, quantity, average_buy_price, stop_loss_price, stop_loss_percent, currency, created_at, updated_at)
-                VALUES (:uid, :symbol, :cname, :qty, :avg_price, :sl_price, :sl_pct, :currency, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)");
+                (user_id, symbol, company_name, quantity, average_buy_price, stop_loss_price, stop_loss_percent, currency, original_currency, original_average_buy_price, exchange_rate, created_at, updated_at)
+                VALUES (:uid, :symbol, :cname, :qty, :avg_price, :sl_price, :sl_pct, :currency, :orig_curr, :orig_avg, :fx_rate, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)");
             $insPos->execute([
                 'uid'       => $userId,
                 'symbol'    => $symbol,
@@ -525,38 +1031,78 @@ function execute_buy_stock(
                 'avg_price' => $executionPrice,
                 'sl_price'  => $stopLossPrice,
                 'sl_pct'    => $stopLossPercent,
-                'currency'  => $currency
+                'currency'  => 'INR',
+                'orig_curr' => $origCurrency,
+                'orig_avg'  => $origPrice,
+                'fx_rate'   => $fxRate
             ]);
         }
 
-        // Record in trades table
+        $tradeNote = ($origCurrency !== 'INR')
+            ? sprintf(
+                'Simulated BUY | Orig: %s%s %s @ ₹%s/%s = ₹%s',
+                get_currency_display_symbol($origCurrency),
+                number_format($origPrice, 2),
+                $origCurrency,
+                number_format($fxRate, 4),
+                $origCurrency,
+                number_format($executionPrice, 2)
+            )
+            : 'Simulated paper trade buy order';
+
+        // Record in trades table with full multi-currency audit trail
         $insTrade = $pdo->prepare("INSERT INTO trades
-            (user_id, symbol, company_name, trade_type, quantity, price, total_amount, realised_pnl, reason, notes, currency, created_at)
-            VALUES (:uid, :symbol, :cname, 'BUY', :qty, :price, :total, 0.00, 'MANUAL_BUY', :notes, :currency, CURRENT_TIMESTAMP)");
+            (user_id, symbol, company_name, trade_type, quantity, price, total_amount, realised_pnl, reason, notes, currency, original_currency, original_price, exchange_rate, converted_price, created_at)
+            VALUES (:uid, :symbol, :cname, 'BUY', :qty, :price, :total, 0.00, 'MANUAL_BUY', :notes, :currency, :orig_curr, :orig_price, :fx_rate, :conv_price, CURRENT_TIMESTAMP)");
         $insTrade->execute([
-            'uid'      => $userId,
-            'symbol'   => $symbol,
-            'cname'    => $companyName,
-            'qty'      => $quantity,
-            'price'    => $executionPrice,
-            'total'    => $totalCost,
-            'notes'    => 'Simulated paper trade buy order',
-            'currency' => $currency
+            'uid'        => $userId,
+            'symbol'     => $symbol,
+            'cname'      => $companyName,
+            'qty'        => $quantity,
+            'price'      => $executionPrice,
+            'total'      => $totalCost,
+            'notes'      => $tradeNote,
+            'currency'   => 'INR',
+            'orig_curr'  => $origCurrency,
+            'orig_price' => $origPrice,
+            'fx_rate'    => $fxRate,
+            'conv_price' => $executionPrice
         ]);
 
         $pdo->commit();
 
+        if ($stopLossPrice !== null) {
+            if (!function_exists('perf_log_stock_activity') && file_exists(__DIR__ . '/performance_engine.php')) {
+                require_once __DIR__ . '/performance_engine.php';
+            }
+            if (function_exists('perf_log_stock_activity')) {
+                perf_log_stock_activity((int)$userId, $symbol, $existingPos && !empty($existingPos['stop_loss_price']) ? 'STOP_LOSS_MODIFIED' : 'STOP_LOSS_CREATED', [
+                    'quantity'          => $existingPos ? ($existingPos['quantity'] + $quantity) : $quantity,
+                    'stop_loss_price'   => $stopLossPrice,
+                    'stop_loss_percent' => $stopLossPercent,
+                    'details'           => "Stop-loss set at " . format_money($stopLossPrice, 'INR') . " ({$stopLossPercent}% below entry) during purchase."
+                ]);
+            }
+        }
+
+        $origSummaryMsg = ($origCurrency !== 'INR')
+            ? sprintf(' (Original: %s%s %s @ ₹%s)', get_currency_display_symbol($origCurrency), number_format($origPrice, 2), $origCurrency, number_format($fxRate, 2))
+            : '';
+
         return [
-            'success'         => true,
-            'symbol'          => $symbol,
-            'company_name'    => $companyName,
-            'quantity'        => $quantity,
-            'price'           => $executionPrice,
-            'total_cost'      => $totalCost,
-            'remaining_cash'  => $newBalance,
-            'stop_loss_price' => $stopLossPrice,
-            'currency'        => $currency,
-            'message'         => "Successfully purchased {$quantity} shares of {$symbol} at " . format_money($executionPrice, $currency)
+            'success'           => true,
+            'symbol'            => $symbol,
+            'company_name'      => $companyName,
+            'quantity'          => $quantity,
+            'price'             => $executionPrice,
+            'original_price'    => $origPrice,
+            'original_currency' => $origCurrency,
+            'exchange_rate'     => $fxRate,
+            'total_cost'        => $totalCost,
+            'remaining_cash'    => $newBalance,
+            'stop_loss_price'   => $stopLossPrice,
+            'currency'          => 'INR',
+            'message'           => "Successfully purchased {$quantity} shares of {$symbol} at " . format_money($executionPrice, 'INR') . $origSummaryMsg
         ];
 
     } catch (Throwable $e) {
@@ -578,7 +1124,8 @@ function execute_sell_stock(
     string $reason = 'MANUAL_SELL',
     ?float $overridePrice = null,
     bool $forceMock = false,
-    ?int $userId = null
+    ?int $userId = null,
+    ?array $fxMeta = null
 ): array {
     if ($userId === null) {
         $userId = function_exists('get_current_user_id') ? get_current_user_id() : 1;
@@ -597,9 +1144,19 @@ function execute_sell_stock(
     $executionPrice = null;
     $currency = 'INR';
     $companyName = $symbol;
+    $origCurrency = 'INR';
+    $origPrice = null;
+    $fxRate = 1.0;
 
     if ($overridePrice !== null && $overridePrice > 0) {
         $executionPrice = round($overridePrice, 2);
+        if (is_array($fxMeta)) {
+            $origCurrency = strtoupper((string)($fxMeta['original_currency'] ?? 'INR'));
+            $origPrice = isset($fxMeta['original_price']) ? round((float)$fxMeta['original_price'], 2) : $executionPrice;
+            $fxRate = (float)($fxMeta['exchange_rate'] ?? 1.0);
+        } else {
+            $origPrice = $executionPrice;
+        }
     } else {
         $quote = get_stock_quote($symbol, $forceMock);
         if (!$quote['success'] || empty($quote['price']) || (float)$quote['price'] <= 0) {
@@ -609,12 +1166,19 @@ function execute_sell_stock(
             ];
         }
         $executionPrice = round((float)$quote['price'], 2);
-        $currency = $quote['currency'] ?? 'INR';
+        $currency = 'INR';
         $companyName = $quote['name'] ?? $symbol;
+        $origCurrency = strtoupper((string)($quote['original_currency'] ?? 'INR'));
+        $origPrice = round((float)($quote['original_price'] ?? $executionPrice), 2);
+        $fxRate = (float)($quote['exchange_rate'] ?? 1.0);
+    }
+    if ($fxRate <= 0) {
+        $fxRate = 1.0;
     }
 
     // 2. Perform Atomic Database Transaction
     $pdo = get_db_connection();
+    ensure_currency_schema($pdo);
     $pdo->beginTransaction();
 
     try {
@@ -643,8 +1207,11 @@ function execute_sell_stock(
         }
 
         $avgBuyPrice = (float)$position['average_buy_price'];
-        $currency = $position['currency'] ?: $currency;
+        $currency = 'INR';
         $companyName = $position['company_name'] ?: $companyName;
+        if ($origCurrency === 'INR' && !empty($position['original_currency']) && $position['original_currency'] !== 'INR' && $overridePrice !== null) {
+            $origCurrency = (string)$position['original_currency'];
+        }
 
         // Calculate Proceeds and Realised P&L
         $saleProceeds = round($quantity * $executionPrice, 2);
@@ -677,43 +1244,68 @@ function execute_sell_stock(
             $updPos->execute(['qty' => $remainingQty, 'id' => $position['id']]);
         }
 
-        // Record in trades table
+        $sellNote = ($reason === 'STOP_LOSS_TRIGGERED')
+            ? "Simulated stop-loss automatically executed at ₹" . number_format($executionPrice, 2)
+            : "Simulated paper trade manual sell order";
+        if ($origCurrency !== 'INR' && $origPrice !== null) {
+            $sellNote .= sprintf(
+                ' | Orig: %s%s %s @ ₹%s/%s = ₹%s',
+                get_currency_display_symbol($origCurrency),
+                number_format($origPrice, 2),
+                $origCurrency,
+                number_format($fxRate, 4),
+                $origCurrency,
+                number_format($executionPrice, 2)
+            );
+        }
+
+        // Record in trades table with full multi-currency audit trail
         $insTrade = $pdo->prepare("INSERT INTO trades
-            (user_id, symbol, company_name, trade_type, quantity, price, total_amount, realised_pnl, reason, notes, currency, created_at)
-            VALUES (:uid, :symbol, :cname, 'SELL', :qty, :price, :total, :pnl, :reason, :notes, :currency, CURRENT_TIMESTAMP)");
+            (user_id, symbol, company_name, trade_type, quantity, price, total_amount, realised_pnl, reason, notes, currency, original_currency, original_price, exchange_rate, converted_price, created_at)
+            VALUES (:uid, :symbol, :cname, 'SELL', :qty, :price, :total, :pnl, :reason, :notes, :currency, :orig_curr, :orig_price, :fx_rate, :conv_price, CURRENT_TIMESTAMP)");
         $insTrade->execute([
-            'uid'      => $userId,
-            'symbol'   => $symbol,
-            'cname'    => $companyName,
-            'qty'      => $quantity,
-            'price'    => $executionPrice,
-            'total'    => $saleProceeds,
-            'pnl'      => $realisedPnl,
-            'reason'   => $reason,
-            'notes'    => $reason === 'STOP_LOSS_TRIGGERED'
-                ? "Simulated stop-loss automatically executed at {$executionPrice}"
-                : "Simulated paper trade manual sell order",
-            'currency' => $currency
+            'uid'        => $userId,
+            'symbol'     => $symbol,
+            'cname'      => $companyName,
+            'qty'        => $quantity,
+            'price'      => $executionPrice,
+            'total'      => $saleProceeds,
+            'pnl'        => $realisedPnl,
+            'reason'     => $reason,
+            'notes'      => $sellNote,
+            'currency'   => 'INR',
+            'orig_curr'  => $origCurrency,
+            'orig_price' => $origPrice ?? $executionPrice,
+            'fx_rate'    => $fxRate,
+            'conv_price' => $executionPrice
         ]);
 
         $pdo->commit();
 
+        $origSummaryMsg = ($origCurrency !== 'INR' && $origPrice !== null)
+            ? sprintf(' (Original: %s%s %s @ ₹%s)', get_currency_display_symbol($origCurrency), number_format($origPrice, 2), $origCurrency, number_format($fxRate, 2))
+            : '';
+
         return [
-            'success'       => true,
-            'symbol'        => $symbol,
-            'quantity'      => $quantity,
-            'price'         => $executionPrice,
-            'proceeds'      => $saleProceeds,
-            'realised_pnl'  => $realisedPnl,
-            'new_balance'   => $newBalance,
-            'reason'        => $reason,
-            'currency'      => $currency,
-            'message'       => sprintf(
-                'Successfully sold %d shares of %s at %s. Realised P&L: %s',
+            'success'           => true,
+            'symbol'            => $symbol,
+            'quantity'          => $quantity,
+            'price'             => $executionPrice,
+            'original_price'    => $origPrice ?? $executionPrice,
+            'original_currency' => $origCurrency,
+            'exchange_rate'     => $fxRate,
+            'proceeds'          => $saleProceeds,
+            'realised_pnl'      => $realisedPnl,
+            'new_balance'       => $newBalance,
+            'reason'            => $reason,
+            'currency'          => 'INR',
+            'message'           => sprintf(
+                'Successfully sold %d shares of %s at %s%s. Realised P&L: %s',
                 $quantity,
                 $symbol,
-                format_money($executionPrice, $currency),
-                format_money($realisedPnl, $currency)
+                format_money($executionPrice, 'INR'),
+                $origSummaryMsg,
+                format_money($realisedPnl, 'INR')
             )
         ];
 
@@ -774,6 +1366,26 @@ function update_position_stop_loss(
         'id'       => $positionId
     ]);
 
+    if (!function_exists('perf_log_stock_activity') && file_exists(__DIR__ . '/performance_engine.php')) {
+        require_once __DIR__ . '/performance_engine.php';
+    }
+    if (function_exists('perf_log_stock_activity')) {
+        $hadSl = ($pos['stop_loss_price'] !== null && (float)$pos['stop_loss_price'] > 0);
+        if ($stopLossPrice === null) {
+            $slEvent = 'STOP_LOSS_REMOVED';
+            $slDetails = 'Stop-loss protection removed from open position.';
+        } else {
+            $slEvent = $hadSl ? 'STOP_LOSS_MODIFIED' : 'STOP_LOSS_CREATED';
+            $slDetails = ($hadSl ? 'Stop-loss modified to ' : 'Stop-loss created at ') . format_money($stopLossPrice, 'INR') . " ({$stopLossPercent}% below average purchase price).";
+        }
+        perf_log_stock_activity((int)$userId, (string)$pos['symbol'], $slEvent, [
+            'quantity'          => (int)$pos['quantity'],
+            'stop_loss_price'   => $stopLossPrice,
+            'stop_loss_percent' => $stopLossPercent,
+            'details'           => $slDetails
+        ]);
+    }
+
     return [
         'success'           => true,
         'stop_loss_price'   => $stopLossPrice,
@@ -806,7 +1418,18 @@ function evaluate_stop_losses(array $customQuotes = [], bool $forceMock = false)
 
     // Collect symbols
     $symbols = array_column($positions, 'symbol');
-    $quotes = !empty($customQuotes) ? $customQuotes : get_batch_stock_quotes($symbols, $forceMock);
+    if (!empty($customQuotes)) {
+        $quotes = [];
+        foreach ($customQuotes as $symKey => $q) {
+            if (is_array($q) && !empty($q['success']) && !empty($q['currency']) && strtoupper((string)$q['currency']) !== 'INR' && empty($q['converted_to_inr'])) {
+                $quotes[$symKey] = convert_quote_to_inr($q);
+            } else {
+                $quotes[$symKey] = $q;
+            }
+        }
+    } else {
+        $quotes = get_batch_stock_quotes($symbols, $forceMock);
+    }
 
     $triggered = [];
 
@@ -826,24 +1449,41 @@ function evaluate_stop_losses(array $customQuotes = [], bool $forceMock = false)
         if ($currentPrice <= $slPrice) {
             // Execute automated sale for THIS specific position's owner
             $posUserId = (int)($pos['user_id'] ?? 1);
+            $fxMeta = [
+                'original_currency' => $quotes[$sym]['original_currency'] ?? ($pos['original_currency'] ?? 'INR'),
+                'original_price'    => $quotes[$sym]['original_price'] ?? $currentPrice,
+                'exchange_rate'     => $quotes[$sym]['exchange_rate'] ?? 1.0
+            ];
             $sellResult = execute_sell_stock(
                 $sym,
                 $heldQty,
                 'STOP_LOSS_TRIGGERED',
                 $currentPrice,
                 $forceMock,
-                $posUserId
+                $posUserId,
+                $fxMeta
             );
 
             if ($sellResult['success']) {
+                if (!function_exists('perf_log_stock_activity') && file_exists(__DIR__ . '/performance_engine.php')) {
+                    require_once __DIR__ . '/performance_engine.php';
+                }
+                if (function_exists('perf_log_stock_activity')) {
+                    perf_log_stock_activity($posUserId, $sym, 'STOP_LOSS_TRIGGERED', [
+                        'quantity'        => $heldQty,
+                        'price'           => $currentPrice,
+                        'stop_loss_price' => $slPrice,
+                        'details'         => "Stop-loss triggered automatically when market price ₹" . number_format($currentPrice, 2) . " reached threshold ₹" . number_format($slPrice, 2) . "."
+                    ]);
+                }
                 $triggered[] = [
                     'symbol'          => $sym,
                     'quantity'        => $heldQty,
                     'stop_loss_price' => $slPrice,
                     'executed_price'  => $currentPrice,
                     'realised_pnl'    => $sellResult['realised_pnl'],
-                    'currency'        => $pos['currency'],
-                    'message'         => "Stop-loss triggered! {$heldQty} shares sold at {$currentPrice} (Stop-loss threshold: {$slPrice})"
+                    'currency'        => 'INR',
+                    'message'         => "Stop-loss triggered! {$heldQty} shares sold at ₹" . number_format($currentPrice, 2) . " (Stop-loss threshold: ₹" . number_format($slPrice, 2) . ")"
                 ];
             }
         }
@@ -1210,6 +1850,82 @@ function get_stock_history_and_indicators(string $symbol, string $period = '30d'
 
     $data = json_decode((string)$stdout, true);
     if (is_array($data) && !empty($data['success'])) {
+        $origCurrency = strtoupper(trim((string)($data['currency'] ?? '')));
+        if ($origCurrency === '') {
+            return [
+                'success' => false,
+                'symbol'  => $symbol,
+                'error'   => "Unable to identify currency metadata for '{$symbol}'."
+            ];
+        }
+
+        $fx = get_exchange_rate_to_inr($origCurrency);
+        if (empty($fx['success']) || (float)($fx['rate'] ?? 0) <= 0) {
+            return [
+                'success' => false,
+                'symbol'  => $symbol,
+                'error'   => $fx['error'] ?? "Exchange rate unavailable for {$origCurrency} to INR."
+            ];
+        }
+
+        $rate = (float)$fx['rate'];
+        $origCurrentPrice = isset($data['current_price']) ? (float)$data['current_price'] : null;
+
+        $data['original_currency'] = $origCurrency;
+        $data['original_currency_symbol'] = $data['currency_symbol'] ?? get_currency_display_symbol($origCurrency);
+        $data['original_current_price'] = $origCurrentPrice;
+        $data['exchange_rate'] = $rate;
+        $data['fx_source'] = $fx['source'] ?? 'exchange_rates';
+
+        if ($origCurrentPrice !== null) {
+            $data['current_price'] = round($origCurrentPrice * $rate, 2);
+        }
+
+        // Convert historical series points to INR
+        if (!empty($data['history']) && is_array($data['history']) && $rate != 1.0) {
+            foreach ($data['history'] as &$pt) {
+                if (isset($pt['close']) && $pt['close'] !== null) {
+                    $pt['close'] = round((float)$pt['close'] * $rate, 2);
+                }
+                if (isset($pt['sma20']) && $pt['sma20'] !== null) {
+                    $pt['sma20'] = round((float)$pt['sma20'] * $rate, 2);
+                }
+                if (isset($pt['sma50']) && $pt['sma50'] !== null) {
+                    $pt['sma50'] = round((float)$pt['sma50'] * $rate, 2);
+                }
+            }
+            unset($pt);
+        }
+
+        // Convert price-level metrics to INR
+        if (!empty($data['metrics']) && is_array($data['metrics']) && $rate != 1.0) {
+            foreach (['latest_close', 'sma20', 'sma50', 'period_change'] as $mKey) {
+                if (isset($data['metrics'][$mKey]) && $data['metrics'][$mKey] !== null) {
+                    $data['metrics'][$mKey] = round((float)$data['metrics'][$mKey] * $rate, 2);
+                }
+            }
+
+            // Regenerate INR-consistent explanation if sufficient data
+            if (!empty($data['outlook']['has_sufficient_data']) && isset($data['metrics']['latest_close'], $data['metrics']['sma20'], $data['metrics']['sma50'])) {
+                $lc = number_format((float)$data['metrics']['latest_close'], 2, '.', '');
+                $s20 = number_format((float)$data['metrics']['sma20'], 2, '.', '');
+                $s50 = number_format((float)$data['metrics']['sma50'], 2, '.', '');
+                $sig = $data['outlook']['signal'] ?? 'MIXED';
+                if ($sig === 'POSITIVE') {
+                    $data['outlook']['explanation'] = "Positive technical trend: The latest closing price (₹{$lc}) is above both the 20-day moving average (₹{$s20}) and the 50-day moving average (₹{$s50}). Values converted from {$origCurrency} at ₹" . number_format($rate, 2) . "/{$origCurrency}.";
+                } elseif ($sig === 'NEGATIVE') {
+                    $data['outlook']['explanation'] = "Negative technical trend: The latest closing price (₹{$lc}) is below both the 20-day moving average (₹{$s20}) and the 50-day moving average (₹{$s50}). Values converted from {$origCurrency} at ₹" . number_format($rate, 2) . "/{$origCurrency}.";
+                } else {
+                    $above20 = (float)$data['metrics']['latest_close'] >= (float)$data['metrics']['sma20'] ? 'above' : 'below';
+                    $above50 = (float)$data['metrics']['latest_close'] >= (float)$data['metrics']['sma50'] ? 'above' : 'below';
+                    $data['outlook']['explanation'] = "Mixed trend: The closing price (₹{$lc}) is {$above20} the 20-day MA (₹{$s20}) and {$above50} the 50-day MA (₹{$s50}). Values converted from {$origCurrency} at ₹" . number_format($rate, 2) . "/{$origCurrency}.";
+                }
+            }
+        }
+
+        $data['currency'] = 'INR';
+        $data['currency_symbol'] = '₹';
+        $data['converted_to_inr'] = true;
         return $data;
     }
 
@@ -1328,10 +2044,20 @@ function get_all_traded_and_held_stocks_analysis(array $dateFilter = [], ?int $u
                 $priceChange30d = (float)$quote['change_percent'];
             }
         } else {
-            // Check cache
+            // Check cache (and refresh conversion if non-INR original price stored)
             $cached = get_cached_stock_price($sym);
             if ($cached) {
+                $cOrigCurr = strtoupper((string)($cached['original_currency'] ?? $cached['currency'] ?? 'INR'));
+                $cOrigPrice = isset($cached['original_price']) && $cached['original_price'] !== null
+                    ? (float)$cached['original_price']
+                    : (float)$cached['price'];
                 $marketPrice = (float)$cached['price'];
+                if ($cOrigCurr !== 'INR' && $cOrigPrice > 0) {
+                    $fx = get_exchange_rate_to_inr($cOrigCurr);
+                    if (!empty($fx['success']) && (float)($fx['rate'] ?? 0) > 0) {
+                        $marketPrice = round($cOrigPrice * (float)$fx['rate'], 2);
+                    }
+                }
                 $lastUpdated = $cached['last_updated'];
                 $quoteSuccess = true;
             } elseif ($avgBuyPrice > 0) {

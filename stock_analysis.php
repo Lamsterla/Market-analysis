@@ -868,14 +868,17 @@ async function loadStockHistory(symbol, period) {
 function renderStockHistoryChart(data) {
     const sym = data.symbol;
     const name = data.name || sym;
-    const currSym = data.currency_symbol || '₹';
+    const currSym = '₹';
     const history = data.history || [];
     const metrics = data.metrics || {};
 
     // Update Header Text & Stats
     document.getElementById('chartStockTitle').textContent = `${name} (${sym})`;
-    document.getElementById('chartStockSubtitle').textContent = 
-        `Historical daily closing prices and trend averages over the selected ${data.period.toUpperCase()} period.`;
+    let subtitleText = `Historical daily closing prices in INR (₹) over the selected ${data.period.toUpperCase()} period.`;
+    if (data.original_currency && data.original_currency !== 'INR' && data.exchange_rate) {
+        subtitleText += ` Converted from ${data.original_currency} at 1 ${data.original_currency} = ₹${parseFloat(data.exchange_rate).toFixed(2)}.`;
+    }
+    document.getElementById('chartStockSubtitle').textContent = subtitleText;
 
     // Latest price & changes
     const latestClose = metrics.latest_close !== null ? `${currSym}${metrics.latest_close.toFixed(2)}` : '--';
@@ -1030,7 +1033,7 @@ function renderStockHistoryChart(data) {
 function renderStockOutlook(data) {
     const outlook = data.outlook || {};
     const metrics = data.metrics || {};
-    const currSym = data.currency_symbol || '₹';
+    const currSym = '₹';
 
     // 1. Outlook Main Badge
     const badge = document.getElementById('outlookMainBadge');
@@ -1127,7 +1130,7 @@ function initPortfolioEquityChart() {
                     bodyColor: '#CBD5E1',
                     callbacks: {
                         label: function (ctx) {
-                            return ` Total Equity: <?= $curr ?>${Number(ctx.raw).toFixed(2)}`;
+                            return ` Total Equity: ₹${Number(ctx.raw).toFixed(2)}`;
                         }
                     }
                 }
@@ -1147,7 +1150,7 @@ function initPortfolioEquityChart() {
                         color: '#64748B',
                         font: { family: 'JetBrains Mono', size: 10 },
                         callback: function (val) {
-                            return '<?= $curr ?>' + Number(val).toFixed(0);
+                            return '₹' + Number(val).toFixed(0);
                         }
                     }
                 }

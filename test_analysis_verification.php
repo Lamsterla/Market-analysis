@@ -53,6 +53,7 @@ verify("1. Existing pages (index, portfolio, buy, history) render safely", funct
 
 // 2. Existing buying functionality still works
 verify("2. Existing buying functionality executes correctly", function() {
+    reset_simulation();
     $quote = get_stock_quote('AAPL', true);
     if (!$quote['success']) {
         return "Quote for AAPL failed";
@@ -87,7 +88,10 @@ verify("3. Existing selling functionality executes correctly", function() {
 
 // 4. Existing automatic-selling / stop-loss logic remains unchanged
 verify("4. Automatic stop-loss logic evaluates properly", function() {
-    execute_buy_stock('MSFT', 2, 400.00, null, true);
+    $buyMsft = execute_buy_stock('MSFT', 1, 400.00, null, true);
+    if (empty($buyMsft['success'])) {
+        return "MSFT buy failed: " . ($buyMsft['error'] ?? 'unknown');
+    }
     $mockDrop = [
         'MSFT' => [
             'success' => true,

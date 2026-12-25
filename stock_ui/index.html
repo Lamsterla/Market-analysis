@@ -18,15 +18,6 @@
 
 <body class="app-body">
 
-    Top Simulation Caution Banner
-    <div class="simulation-banner">
-        <div class="banner-content">
-            <span class="banner-badge">SIMULATION ONLY</span>
-            <span>Stockful Paper Trading Simulator &bull; Virtual Currency &bull; Zero Capital Risk &bull; Real-time
-                Market Modeling</span>
-        </div>
-    </div>
-
     <!-- App Main Layout Container -->
     <div class="app-layout">
 
@@ -373,10 +364,10 @@
                                         <td class="font-mono"><strong>AAPL</strong></td>
                                         <td>Apple Inc.</td>
                                         <td class="font-mono">2</td>
-                                        <td class="font-mono">$220.00</td>
-                                        <td class="font-mono">$235.50</td>
-                                        <td class="font-mono">$471.00</td>
-                                        <td class="font-mono positive">+$31.00 (+7.05%)</td>
+                                        <td class="font-mono">₹220.00</td>
+                                        <td class="font-mono">₹235.50</td>
+                                        <td class="font-mono">₹471.00</td>
+                                        <td class="font-mono positive">+₹31.00 (+7.05%)</td>
                                         <td><span class="badge badge-manual">None</span></td>
                                         <td>
                                             <button class="btn btn-sm btn-danger"
@@ -448,9 +439,9 @@
                                     <tr>
                                         <td class="font-mono"><strong>NVDA</strong></td>
                                         <td>NASDAQ</td>
-                                        <td class="font-mono">$142.50</td>
+                                        <td class="font-mono">₹142.50</td>
                                         <td class="positive font-mono">+3.82%</td>
-                                        <td>$45.50 - $144.00</td>
+                                        <td>₹45.50 - ₹144.00</td>
                                         <td>42.5M</td>
                                         <td><button class="btn btn-sm btn-primary"
                                                 onclick="openOrderModal('NVDA', 142.50)">Buy</button></td>
@@ -738,7 +729,7 @@
         function searchStockMock() {
             var sym = document.getElementById('liveSearchInput').value.trim().toUpperCase();
             var price = (sym === 'AAPL' || sym === 'NVDA') ? 225.50 : 1211.20;
-            var curr = (sym === 'AAPL' || sym === 'NVDA') ? '$' : '₹';
+            var curr = '₹';
 
             document.getElementById('qSymbol').textContent = sym;
             document.getElementById('qName').textContent = sym + ' &bull; Active Market Equity';

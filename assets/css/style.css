@@ -104,46 +104,13 @@ body, body.app-body {
 }
 
 /* --------------------------------------------------------------------------
-   Top Simulation Caution Banner
-   -------------------------------------------------------------------------- */
-.simulation-banner {
-    background: #151829;
-    border-bottom: 1px solid rgba(159, 160, 255, 0.25);
-    padding: 7px 18px;
-    font-size: 0.8rem;
-    color: #F1F4F9;
-    position: relative;
-    z-index: 102;
-}
-
-.banner-content {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 12px;
-    flex-wrap: wrap;
-    text-align: center;
-}
-
-.banner-badge {
-    background: var(--color-primary);
-    color: #101426;
-    font-weight: 800;
-    font-size: 0.7rem;
-    padding: 2px 8px;
-    border-radius: var(--radius-sm);
-    letter-spacing: 0.6px;
-    text-transform: uppercase;
-}
-
-/* --------------------------------------------------------------------------
    App Master Layout: Sidebar + Main Viewport
    -------------------------------------------------------------------------- */
 .app-layout {
     display: flex !important;
     flex-direction: row !important;
     flex: 1 1 auto;
-    min-height: calc(100vh - 35px);
+    min-height: 100vh;
     position: relative;
     width: 100%;
 }

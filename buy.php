@@ -109,12 +109,12 @@ require_once __DIR__ . '/includes/header.php';
                     >
                     <button type="button" class="btn btn-secondary" onclick="fetchQuoteForBuy()">Check Price</button>
                 </div>
-                <div class="form-hint">Supports Indian NSE/BSE stocks (e.g. <code>RELIANCE.NS</code>) and US equities (e.g. <code>AAPL</code>).</div>
+                <div class="form-hint">Supports Indian NSE/BSE stocks (e.g. <code>RELIANCE.NS</code>) and global equities (e.g. <code>AAPL</code>, <code>HSBA.L</code>, <code>SAP.DE</code>, <code>7203.T</code>) — automatically converted to INR (₹).</div>
             </div>
 
             <!-- Execution Price Display -->
             <div class="form-group">
-                <label class="form-label" for="buyPrice">Latest Market Price</label>
+                <label class="form-label" for="buyPrice">Latest Market Price (INR ₹)</label>
                 <input 
                     type="number" 
                     step="0.01" 
@@ -126,7 +126,11 @@ require_once __DIR__ . '/includes/header.php';
                 >
                 <div id="buyPriceMeta" class="form-hint">
                     <?php if ($initialQuote && $initialQuote['success']): ?>
-                        <?= htmlspecialchars($initialQuote['name'] ?? '') ?> &bull; Last updated: <?= htmlspecialchars($initialQuote['timestamp'] ?? '') ?>
+                        <?= htmlspecialchars($initialQuote['name'] ?? '') ?>
+                        <?php if (!empty($initialQuote['original_currency']) && $initialQuote['original_currency'] !== 'INR'): ?>
+                            &bull; Original: <?= htmlspecialchars(($initialQuote['original_currency_symbol'] ?? '') . number_format((float)$initialQuote['original_price'], 2) . ' ' . $initialQuote['original_currency']) ?> (1 <?= htmlspecialchars($initialQuote['original_currency']) ?> = ₹<?= number_format((float)$initialQuote['exchange_rate'], 2) ?>)
+                        <?php endif; ?>
+                        &bull; Last updated: <?= htmlspecialchars($initialQuote['timestamp'] ?? '') ?>
                     <?php endif; ?>
                 </div>
             </div>
@@ -264,7 +268,13 @@ async function fetchQuoteForBuy() {
         const data = await res.json();
         if (data.success && data.price) {
             priceInput.value = parseFloat(data.price).toFixed(2);
-            metaEl.textContent = `${data.name || symbol} (${data.currency}) • Updated: ${data.timestamp || 'Just now'}`;
+            let metaText = `${data.name || symbol} (INR ₹)`;
+            if (data.original_currency && data.original_currency !== 'INR' && data.original_price) {
+                const origSym = data.original_currency_symbol || '';
+                const fxRate = parseFloat(data.exchange_rate || 0).toFixed(2);
+                metaText = `${data.name || symbol} • Original: ${origSym}${parseFloat(data.original_price).toFixed(2)} ${data.original_currency} @ 1 ${data.original_currency} = ₹${fxRate} → ₹${parseFloat(data.price).toFixed(2)}`;
+            }
+            metaEl.textContent = `${metaText} • Updated: ${data.timestamp || 'Just now'}`;
             // Trigger recalculation
             priceInput.dispatchEvent(new Event('input'));
         } else {
