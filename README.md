@@ -1,277 +1,134 @@
-# Stock Market Automated System (Paper Trading Simulator)
+# StockPulse / StockPlus — Stock Market Automated System (Paper Trading Simulator)
 
-A functional web-based stock paper-trading simulator built with PHP, vanilla JavaScript, CSS, PostgreSQL, and Python `yfinance`. 
+A multi-user web-based stock paper-trading simulator built with PHP 8+, vanilla JavaScript, CSS3, PostgreSQL (with automatic SQLite fallback), Python `yfinance`, and PHPMailer (Gmail SMTP).
 
-> **STRICT DISCLAIMER:** This is strictly a simulation system using virtual money. It never places real market orders, connects to a broker, or uses real currency. All trades and stop-loss orders are executed virtually.
-
----
-
-## 💡 What Is This Website Literally Doing? (Plain-English Walkthrough)
-
-If you have never worked with stock trading or paper-trading before, here is **literally what happens from start to finish**:
-
-### 1. The Core Idea: Monopoly / Flight Simulator for Real Stocks
-* **You start with ₹100,000 in fake virtual money** in your account.
-* **You get real, live stock market data** from Yahoo Finance (for Indian companies like Reliance and Tata, or US companies like Apple and Google).
-* **You test trading strategies with ZERO financial risk**: You can buy shares, watch whether they gain or lose value based on real-world stock market movements, sell them to lock in profit, and test automatic safety rules (stop-losses).
+> **STRICT DISCLAIMER:** This is strictly an educational simulation platform using virtual money (`₹100,000.00` starting capital per user). It never places real brokerage orders or handles real money.
 
 ---
 
-### 2. What Each Feature Literally Does Step-by-Step
+## Core Capabilities
 
-#### A. Stock Search: "What is this stock worth right now?"
-1. You type a ticker like `RELIANCE.NS` or `AAPL` into the search box.
-2. The browser asks PHP -> PHP runs Python -> Python queries **Yahoo Finance** servers in real time.
-3. The page displays the real company name, current price (e.g. ₹1,211.20), currency symbol (`₹` or `$`), and today's percentage change.
+### 1. Multi-User Authentication & Email OTP Security
+- **2-Step OTP Signup (`signup.php` -> `verify_email.php`):** Passwords require strong complexity (`password_hash()`); users receive a 6-digit OTP via Gmail SMTP (`PHPMailer`) and are inserted into `users` with an isolated `₹100,000.00` virtual balance only after verifying the code.
+- **Session & Brute-Force Protection (`login.php`):** Session IDs regenerate on login, CSRF tokens guard all forms, Remember Me uses hashed persistent tokens, and failed attempts are rate-limited (`5` attempts per `15` minutes in `login_attempts`).
+- **Password Recovery (`forgot_password.php` / `reset_password.php`):** Sends SHA-256 time-limited reset links via email without disclosing registered accounts.
+- **Strict Data Isolation:** Virtual cash, holdings, trades, daily equity snapshots, and activity logs are scoped strictly by `user_id`.
 
-#### B. Virtual Buying: "Spend virtual cash to buy shares"
-1. You pick a stock and enter how many shares you want (e.g. 10 shares of Reliance at ₹1,211.20 each = ₹12,112.00 total).
-2. The website checks: *Do you have at least ₹12,112 in your virtual account?*
-   - If **NO**: It rejects the order and tells you that you don't have enough virtual cash.
-   - If **YES**: It deducts ₹12,112 from your virtual cash, creates a new holding in your portfolio, and logs a permanent record in your trade history.
-3. You can also optionally set a **Stop-Loss** (e.g., *"If this drops by 5% to ₹1,150.64, sell automatically"*).
+### 2. Automatic Multi-Currency Conversion to INR (`₹`)
+- Trade Indian NSE/BSE stocks (`RELIANCE.NS`, `TCS.NS`, `INFY.NS`) and international stocks (`AAPL`, `MSFT`, `NVDA`, `TSLA`, `HSBA.L`, `SAP.DE`, `7203.T`).
+- Python `yfinance` extracts each security's native currency metadata; `get_exchange_rate_to_inr()` resolves live rates (cached in `exchange_rates` via `open.er-api.com` and Python fallback) so every price, balance deduct, P&L figure, and stop-loss evaluation is computed and displayed accurately in **INR (`₹`)** alongside original currency metadata.
 
-#### C. The Dashboard & Portfolio: "Am I making or losing money?"
-1. When you look at your portfolio, the system calculates two numbers:
-   - **Cost Basis:** What you paid when you bought the shares.
-   - **Current Market Value:** What those shares are worth right now at current Yahoo Finance prices.
-2. It calculates **Unrealised P&L (Floating Profit/Loss)**:
-   - If your 10 shares rose from ₹1,211.20 to ₹1,250.00, you are **+₹388.00 in profit** (green).
-   - If they dropped to ₹1,180.00, you are **-₹312.00 in loss** (red).
-   - This is *unrealised* because you haven't sold the shares yet.
+### 3. Six-Section Application Workflow
+1. **Dashboard (`index.php` / `dashboard.php`):** Account KPIs (Virtual Cash, Market Value, Unrealised P&L, Realised P&L, Net P&L), Live Quote Search (`api/stock_price.php`), Open Positions preview, Recent Trades, and Simulation Reset.
+2. **Portfolio (`portfolio.php`):**
+   - Date-range filtered **Overall Portfolio Summary** (12 KPIs including win rate, best/worst performing stock) & CSV Export (`api/stock_analysis.php?action=export_csv`).
+   - **Current Holdings** table with live interactive **Stop-Loss** configuration (`%` or fixed INR price).
+   - **Portfolio Performance & Equity Growth** (`Chart.js` 30-day equity trajectory + holdings ranked by unrealised return).
+   - **Stock Outlook: Technical Signal Assessment** for any individual stock held or traded in your portfolio (`20-Day SMA`, `50-Day SMA`, `14-Period RSI`, `30-Day Change %`, `Historical Volatility`, rationale & disclaimer).
+3. **Buy Stocks (`buy.php`):** Real-time INR cost calculation, available cash check, atomic weighted-average cost position upsert, and optional initial stop-loss setup.
+   - *(Manual liquidation via **Sell** links routes to `sell.php`, computing realised P&L and crediting proceeds to virtual cash.)*
+4. **Trade History (`trade_history.php`):** Complete user-scoped audit ledger filterable by `All`, `Buys`, `Sells`, and `Stop-Loss Triggers`.
+5. **Stock Analysis (`stock_analysis.php` / `analysis.php`):** Universal market-wide stock research across **any** company name or ticker worldwide (owned or unowned):
+   - **A. Company Overview** (price, market cap, day & 52W ranges, volume, sector/industry, description)
+   - **B. Interactive Price Graph** (`1D`, `7D`, `1M`, `3M`, `6M`, `1Y`, `5Y`) with SMA/EMA/Bollinger overlays
+   - **C. Technical Analysis** (`SMA 20`, `SMA 50`, `SMA 200`, `EMA 20`, `RSI 14`, `MACD`, `Bollinger Bands`, `Volatility`) with plain-English signal explanations
+   - **D. Company Financials** (Revenue, Net Income, EPS, P/E, Debt-to-Equity, Profit Margins, Dividends, Annual & Quarterly trends)
+   - **E. Latest News** (real Yahoo Finance headlines with source links & timestamps)
+   - **F. AI Stock Verdict** (transparent rule-based `STRONG BUY` / `BUY` / `HOLD` / `AVOID` / `STRONG AVOID` rating, positive/negative factors, risk level, and short/long-term outlook — strictly educational, zero auto-ordering)
+6. **Performance (`performance.php` & `stock_performance.php`):** Trading Performance & Intelligence evaluating the user's **actual** trades and stop-loss logs (`stock_activity_logs`), scoring each stock out of `10` across 5 weighted criteria (*Entry Timing*, *Exit Timing*, *Stop-Loss Management*, *Risk Management*, *Trading Discipline*) with non-hindsight vs. hindsight feedback via **Generate Performance Summary**.
 
-#### D. Virtual Selling: "Cash out and lock in results"
-1. You can choose to sell some or all of your shares at the current market price.
-2. The system calculates your **Realised P&L** (the actual cash profit or loss you permanently locked in).
-3. The sale proceeds are credited straight back into your available virtual cash balance so you can buy other stocks.
-
-#### E. The Automatic Stop-Loss: "A 24/7 safety net robot"
-1. Imagine you buy a stock at ₹1,000 and configure a **5% stop-loss** (₹950).
-2. You run the background monitoring robot (`python python/monitor_stop_loss.py`).
-3. Every 30 seconds, this script checks the real stock market price:
-   - If the price is ₹1,020: Everything is fine, does nothing.
-   - If bad news hits and the price crashes to ₹945 (at or below your ₹950 threshold):
-     - **The robot automatically triggers a virtual sell order.**
-     - It sells your shares at ₹945, saves the rest of your money, adds the cash back to your balance, and tags the order in Trade History as `STOP_LOSS_TRIGGERED`.
-4. If the monitor is turned off, the website header shows a red badge `🔴 Monitor Inactive`, reminding you that automatic stop-loss checks only occur when the monitor process is running.
+### 4. Automated 24/7 Stop-Loss Daemon (`python/monitor_stop_loss.py`)
+- Polls open positions with active stop-losses every 30 seconds (configurable), compares INR-converted live prices against stop-loss thresholds, invokes `api/execute_stop_loss.php` inside a transaction to prevent duplicate triggers, and broadcasts status via `monitor_status` and `monitor_heartbeat.json`.
 
 ---
 
-### 3. Summary of Data Flow (Behind the Scenes)
+## Architecture & Tech Stack
 
-```
-[User Browser]
-      │
-      ▼
- [PHP Web Pages]  (buy.php, portfolio.php, sell.php, index.php)
-      │
-      ├──> [PostgreSQL / SQLite Database]  (Stores cash balance, open shares, trades)
-      │
-      └──> [Python yfinance Script]
-                 │
-                 ▼
-          [Yahoo Finance API] (Retrieves live market prices from NYSE, NASDAQ, NSE)
-```
-
----
-
-## 1. Architecture & Technology Stack
-
-| Layer | Technology | Purpose |
+| Layer | Technology | Role |
 |---|---|---|
-| **Frontend** | PHP, HTML5, Vanilla JavaScript, CSS3 | Clean, responsive financial dashboard with summary cards, stock search, modals, and trade calculations. No frontend frameworks. |
-| **Backend** | PHP 8.0+ | Core trading business logic, account calculations, stop-loss trigger conditions, and transaction management. |
-| **Database** | PostgreSQL (PDO with `pdo_pgsql`) | Atomic transactions for virtual balances, positions, orders, and trade history ledger. |
-| **Market Data** | Python (`yfinance`) | Real-time and historical stock data retrieval from Yahoo Finance. |
-| **Dev Environment** | Windows with XAMPP, PostgreSQL, VS Code | Standard local Windows development stack. |
+| **UI & Styling** | PHP Templates, CSS3 (`Bricolage Grotesque`, `Instrument Sans`), Vanilla JS, Chart.js | Responsive `#0e1030` sidebar + `#eef0fb` canvas UI, live calculators, interactive charts |
+| **Backend** | PHP 8.0+ | Auth/OTP (`auth.php`), Trading & FX (`functions.php`), Market Research (`stock_research.php`), Performance Intelligence (`performance_engine.php`) |
+| **Database** | PostgreSQL 12+ (`pdo_pgsql`) + SQLite Fallback (`pdo_sqlite`) | Multi-user ACID transactions and automatic local fallback (`database/simulator.sqlite`) |
+| **Market Bridge & Daemon** | Python 3.12 + `yfinance` | Live quotes, ticker search, financials, news, historical indicators, and 24/7 stop-loss monitoring |
+| **Email Service** | Composer `phpmailer/phpmailer` `^7.1` | Gmail SMTP (TLS port 587) for OTP verification and password resets |
 
 ---
 
-## 2. Dependencies Explained
+## Directory Layout (Summary)
 
-### Minimal Dependencies Rule
-In strict adherence to the project guidelines, external dependencies have been kept to an absolute minimum:
-
-* **Python Dependencies (`requirements.txt`):**
-  * `yfinance`: The single required library to retrieve live stock quotes, company names, currencies, and prices from Yahoo Finance.
-* **No unnecessary libraries:**
-  * No React, Node.js, FastAPI, Flask, Streamlit, Docker, or Redis.
-  * No Pandas, NumPy, TA-Lib, or AI/ML packages installed directly.
-* **PHP Extensions:**
-  * `pdo_pgsql`: Built-in PHP PDO driver for PostgreSQL database access.
-  * (Optional `pdo_sqlite`): Built-in driver enabled for local offline testing if PostgreSQL is not active.
-
----
-
-## 3. Directory Structure
+See [structure.md](structure.md) for the complete file-by-file breakdown and [flow.readme](flow.readme) for data flows, schemas, and sequence diagrams.
 
 ```
-stock-market-automated-system/
-├── index.php                 # Main Dashboard with metrics, search, and holdings
-├── dashboard.php             # Dashboard alias
-├── portfolio.php             # Portfolio management & stop-loss configuration
-├── trade_history.php         # Chronological audit ledger of all virtual trades
-├── buy.php                   # Virtual stock purchase page with cost calculations
-├── sell.php                  # Virtual stock sale page with realised P&L calculation
-├── test_system.php           # Comprehensive automated verification suite (11 test scenarios)
-├── config/
-│   └── database.php          # Environment loader & PDO PostgreSQL connection manager
-├── includes/
-│   ├── functions.php         # Core trading engine, math, and price-quote wrappers
-│   ├── header.php            # Navigation, branding, and monitor status indicator
-│   └── footer.php            # Disclaimers, system clock, and instructions modal
-├── api/
-│   ├── stock_price.php       # JSON endpoint for stock search and price quotes
-│   ├── monitor_status.php    # JSON heartbeat endpoint for stop-loss monitor status
-│   └── execute_stop_loss.php # API & CLI endpoint for automated stop-loss checks
-├── python/
-│   ├── stock_data.py         # Yahoo Finance quote fetcher (CLI / Batch / Mock)
-│   └── monitor_stop_loss.py  # Background price polling and stop-loss trigger runner
-├── database/
-│   ├── schema.sql            # PostgreSQL DDL table definitions, indices, and seed data
-│   └── init_db.php           # PHP database creation and schema migration script
-├── assets/
-│   ├── css/
-│   │   └── style.css         # Modern, responsive vanilla CSS financial theme
-│   └── js/
-│       └── app.js            # Vanilla JavaScript client for search, calculations & polling
-├── requirements.txt          # Python dependency list (yfinance)
-├── .env                      # Local environment configuration
-├── .gitignore                # Git exclusions
-└── README.md                 # Setup and operational documentation
+c:\xampp\htdocs\h\
+├── index.php / dashboard.php         # Main Trading Dashboard
+├── portfolio.php                     # Summary, Holdings, Equity Growth & Technical Outlook
+├── buy.php / sell.php                # Virtual Order Execution
+├── trade_history.php                 # Filterable Transaction Audit Ledger
+├── stock_analysis.php / analysis.php # Universal Market-Wide Research & AI Stock Verdict
+├── performance.php / stock_performance.php # Personal Trade Audit & /10 Intelligence
+├── login.php / signup.php / verify_email.php / forgot_password.php / reset_password.php / logout.php
+├── api/                              # JSON & CLI endpoints (`stock_price`, `stock_analysis`, `monitor_status`, `execute_stop_loss`)
+├── assets/                           # `style.css`, `auth.css`, `app.js`, `auth.js`, `chart.umd.min.js`
+├── config/database.php               # `.env` loader + PostgreSQL PDO + SQLite fallback
+├── database/                         # `schema.sql`, `auth_schema.sql`, `init_db.php`, `simulator.sqlite`
+├── includes/                         # `header.php`, `footer.php`, `auth.php`, `functions.php`, `stock_research.php`, `performance_engine.php`
+├── python/                           # `stock_data.py`, `monitor_stop_loss.py`
+├── test_system.php                   # 11-scenario core trading test suite
+├── test_auth_system.php              # 12-scenario auth & multi-user isolation suite
+└── test_analysis_verification.php    # 13-scenario analysis, P&L & CSV verification suite
 ```
 
 ---
 
-## 4. Setup & Installation on Windows
+## Setup & Running on Windows (XAMPP)
 
-### Step 1: Clone or Place in XAMPP
-Place the project files inside your XAMPP web root:
-```
-C:\xampp\htdocs\h
-```
+### 1. Prerequisites
+- **XAMPP** (Apache + PHP 8.0+ with `pdo_pgsql`, `pgsql`, `pdo_sqlite`, and `openssl` enabled in `C:\xampp\php\php.ini`).
+- **PostgreSQL 12+** running on `127.0.0.1:5432` (if offline, the app transparently uses `database/simulator.sqlite`).
+- **Python 3.12+** with `yfinance>=0.2.38`:
+  ```powershell
+  python -m pip install -r requirements.txt
+  ```
+- **Composer Dependencies** (`vendor/` already includes PHPMailer; run `composer install` if missing).
+- **Environment Configuration (`.env`):** Configure database credentials (`DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`), Gmail SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`), and `APP_URL`. *(Never commit `.env` files.)*
 
-### Step 2: Enable PostgreSQL in XAMPP PHP
-Open `C:\xampp\php\php.ini` and ensure the following lines are uncommented:
-```ini
-extension=pdo_pgsql
-extension=pgsql
-```
-*(This has already been configured on your system).*
-
-### Step 3: Install Python Dependencies
-Open PowerShell or Command Prompt and run:
-```powershell
-python -m pip install -r requirements.txt
-```
-*Note: If you have Python 3.12 64-bit installed, you can use:*
-```powershell
-& "C:\Users\Arun Sah\AppData\Local\Programs\Python\Python312\python.exe" -m pip install -r requirements.txt
-```
-
-
-```
-
-### Step 5: Initialize PostgreSQL Database
-Run the automated initialization script from PowerShell:
+### 2. Initialize PostgreSQL Database & Multi-User Auth Schema
 ```powershell
 C:\xampp\php\php.exe database/init_db.php
 ```
-This connects to PostgreSQL, creates the `stock_market` database if it does not exist, and executes `database/schema.sql` to establish the tables and seed the initial virtual balance of ₹100,000.
+Creates the configured database (default `stock`) if missing and applies `database/schema.sql` and `database/auth_schema.sql` idempotently.
 
----
+### 3. Start the Web Application
+- Start **Apache** in XAMPP Control Panel and open `http://localhost/h/`, **or** launch PHP's built-in server:
+  ```powershell
+  cd C:\xampp\htdocs\h
+  C:\xampp\php\php.exe -S localhost:8000
+  ```
 
-## 5. Running the Application on Windows
-
-### A. Starting the Web Server
-You can run the application either using XAMPP Apache or the PHP built-in server:
-
-**Option 1: Using XAMPP Apache**
-* Open **XAMPP Control Panel** and click **Start** next to Apache.
-* Open your browser and navigate to: `http://localhost/h/`
-
-**Option 2: Using PHP Built-In Server**
-```powershell
-cd C:\xampp\htdocs\h
-C:\xampp\php\php.exe -S localhost:8000
-```
-Then navigate to: `http://localhost:8000/`
-
----
-
-### B. Starting the Background Stop-Loss Monitor
-The stop-loss monitor is a straightforward polling script that continuously checks market prices for open positions with active stop-losses.
-
-**To Start Monitoring:**
-Open a separate PowerShell / Command Prompt terminal and run:
+### 4. Start the Background Stop-Loss Monitor (Optional Daemon)
+Open a separate terminal:
 ```powershell
 python python/monitor_stop_loss.py
 ```
-Or with custom polling interval (e.g. 15 seconds):
-```powershell
-python python/monitor_stop_loss.py --interval 15
-```
-Or in mock/test mode:
-```powershell
-python python/monitor_stop_loss.py --mock
-```
+Optional flags:
+- `--interval 15` — Poll every 15 seconds (default: `30`)
+- `--mock` — Evaluate against built-in mock market prices
+- `--once` — Run a single stop-loss evaluation pass and exit
 
-**To Stop Monitoring:**
-Press `Ctrl + C` in the monitoring terminal window. The monitor will exit cleanly and update its heartbeat to Inactive.
-
-> **Status Indicator:** If the monitor is not running, the dashboard header will clearly show: `🔴 Monitor Inactive`. Stop-losses are only checked and executed when this process is running or when manually evaluated via the UI button.
+Press `Ctrl + C` to stop monitoring cleanly.
 
 ---
 
-## 6. Features & Usage Guide
+## Automated Verification Suites
 
-### 1. Dashboard (`index.php`)
-* **Real-Time Summary Cards:** Available virtual cash, portfolio market value, unrealised P&L, realised P&L, and overall net P&L.
-* **Live Stock Search:** Enter symbols like `RELIANCE.NS`, `TCS.NS`, `INFY.NS`, `AAPL`, `MSFT`, or `TSLA` to inspect the latest price, currency, and day change.
-* **Open Positions Table:** Lists held stocks, average cost, current price, and quick action buttons.
-* **Recent Trades Table:** Shows last 10 simulated transactions.
-* **Reset Balance Button:** Allows resetting the simulation back to initial ₹100,000 capital for fresh tests.
+Run the three built-in suites sequentially (each targets `database/simulator.sqlite` for safe repeatable verification without modifying your live PostgreSQL trading data):
 
-### 2. Virtual Buying (`buy.php`)
-* Enter stock symbol or pick from popular Indian NSE or US stock shortcuts.
-* Real-time calculation verifies if your available virtual cash covers `Quantity × Market Price`.
-* Configure an optional stop-loss price or percentage at purchase time.
-* Atomic database transactions ensure balance deduction and position creation occur consistently.
-
-### 3. Virtual Selling (`sell.php`)
-* Liquidate full or partial positions.
-* Validates you cannot sell more shares than you hold.
-* Calculates realised profit or loss and credits proceeds to your virtual cash balance.
-
-### 4. Automatic Stop-Loss (`portfolio.php`)
-* Set a stop-loss price or percentage (e.g. 5% below purchase price).
-* When `python/monitor_stop_loss.py` detects market price $\le$ stop-loss price:
-  1. The position is automatically sold at the retrieved price.
-  2. Proceeds and realised P&L are updated.
-  3. The trade is logged with reason `STOP_LOSS_TRIGGERED`.
-  4. Duplicate execution is strictly prevented through transaction locks.
-
-### 5. Trade History (`trade_history.php`)
-* Full audit ledger of all trades with filters for `All`, `Buys`, `Sells`, and `Stop-Loss Triggers`.
-
----
-
-## 7. Automated Verification Suite
-
-To run all 11 required test scenarios from the specification, execute:
 ```powershell
 C:\xampp\php\php.exe test_system.php
+C:\xampp\php\php.exe test_auth_system.php
+C:\xampp\php\php.exe test_analysis_verification.php
 ```
 
-**Tested Scenarios:**
-1. ✅ **Successful virtual purchase** (balance deduction & position creation).
-2. ✅ **Purchase rejected** due to insufficient virtual cash.
-3. ✅ **Successful manual sale** (proceeds credited & remaining shares updated).
-4. ✅ **Realised & Unrealised P&L calculations** (weighted average cost accounting).
-5. ✅ **Automatic stop-loss triggering** (auto-sold when market price $\le$ stop-loss).
-6. ✅ **No duplicate stop-loss execution** (idempotent evaluation under transaction lock).
-7. ✅ **Invalid stock symbol handling** (graceful error return without crashing).
-8. ✅ **Yahoo Finance connection failure handling** (cached price or error message).
-9. ✅ **Missing or stale price handling** (stop-loss refused if price is invalid or stale).
-10. ✅ **Database connection failure handling** (clear diagnostic error reporting).
-11. ✅ **Application restart data persistence** (portfolio data retained across requests).
+- **`test_system.php` (11 scenarios):** Virtual buy/sell, insufficient cash guard, weighted-average cost & realised/unrealised P&L, automatic stop-loss trigger & idempotency lock, invalid symbols, Yahoo Finance failure fallback, stale price guard, DB failure handling, and persistence.
+- **`test_auth_system.php` (12 scenarios):** OTP pending registration, password strength enforcement, duplicate email rejection, unverified login guard, OTP account provisioning (`₹100,000`), login, invalid password rejection, rate limiting, password reset, strict multi-user balance/position isolation, and logout.
+- **`test_analysis_verification.php` (13 scenarios):** Page rendering, Portfolio vs. Stock Analysis non-duplication, math & non-double-counted equity checks, invalid/empty edge cases, CSV export integrity, and sensitive-config leak checks.

@@ -1,10 +1,10 @@
-# Project File & Directory Structure: StockPlus (Paper Trading Simulator)
+# Project File & Directory Structure: StockPlus / StockPulse (Paper Trading Simulator)
 
-This document provides a comprehensive breakdown of every directory and file in the project, detailing their purpose, contents, and how they interact across the system (excluding `.env` and `.env.bak`).
+This document catalogs every directory and file in the repository and explains its role in the current system (strictly excluding `.env`, `.env.bak`, and other secret environment files).
 
 ---
 
-## 🌳 High-Level Tree Overview
+## High-Level Tree Overview
 
 ```
 c:\xampp\htdocs\h\
@@ -15,17 +15,26 @@ c:\xampp\htdocs\h\
 ├── composer.lock
 ├── dashboard.php
 ├── flow.readme
+├── forgot_password.php
 ├── index.php
+├── login.php
+├── logout.php
 ├── monitor_heartbeat.json
+├── performance.php
 ├── portfolio.php
 ├── README.md
 ├── requirements.txt
+├── reset_password.php
 ├── sell.php
+├── signup.php
 ├── stock_analysis.php
+├── stock_performance.php
 ├── structure.md
 ├── test_analysis_verification.php
+├── test_auth_system.php
 ├── test_system.php
 ├── trade_history.php
+├── verify_email.php
 │
 ├── .vscode/
 │   └── settings.json
@@ -38,9 +47,11 @@ c:\xampp\htdocs\h\
 │
 ├── assets/
 │   ├── css/
+│   │   ├── auth.css
 │   │   └── style.css
 │   └── js/
 │       ├── app.js
+│       ├── auth.js
 │       └── chart.umd.min.js
 │
 ├── config/
@@ -48,6 +59,7 @@ c:\xampp\htdocs\h\
 │   └── database.php.bak
 │
 ├── database/
+│   ├── auth_schema.sql
 │   ├── init_db.php
 │   ├── init_db.php.bak
 │   ├── schema.sql
@@ -55,9 +67,12 @@ c:\xampp\htdocs\h\
 │   └── simulator.sqlite
 │
 ├── includes/
+│   ├── auth.php
 │   ├── footer.php
 │   ├── functions.php
-│   └── header.php
+│   ├── header.php
+│   ├── performance_engine.php
+│   └── stock_research.php
 │
 ├── python/
 │   ├── monitor_stop_loss.py
@@ -75,141 +90,90 @@ c:\xampp\htdocs\h\
 
 ---
 
-## 📁 Root-Level Files
+## Root-Level Files
 
 | File | Type | Description & Purpose |
 |---|---|---|
-| **`.gitignore`** | Git Configuration | Specifies patterns for files and directories that Git should ignore and not commit (e.g., `.env`, `.env.bak`, `vendor/`, `__pycache__/`, and `.sqlite` runtime files). |
-| **`analysis.php`** | PHP Web Entry | Lightweight router/redirect script that forwards requests directly to `stock_analysis.php`. |
-| **`buy.php`** | PHP Web Page | Web interface for searching stocks, calculating total order cost, configuring simulated stop-loss percentages, and placing virtual buy orders. |
-| **`composer.json`** | Project Metadata | Defines Composer dependencies for PHP, notably requiring `phpmailer/phpmailer` for SMTP email services. |
-| **`composer.lock`** | Lockfile | Locks exact versions and commit hashes of all installed Composer packages and their dependencies. |
-| **`dashboard.php`** | PHP Web Entry | Alias/redirect file that points users to the main dashboard (`index.php`). |
-| **`flow.readme`** | Documentation | Comprehensive architectural and design document detailing end-to-end data flows, order execution steps, SQLite fallbacks, and test scenarios. |
-| **`index.php`** | PHP Web Page | The primary application dashboard. Displays overall financial metrics (cash, portfolio value, unrealised & realised P&L), quick actions, live quote search, and recent trade logs. |
-| **`monitor_heartbeat.json`** | JSON Runtime File | State file written by the Python background monitoring script to log its last heartbeat timestamp and active monitoring status. |
-| **`portfolio.php`** | PHP Web Page | Portfolio management interface listing all open stock holdings, cost bases, live market values, profit/loss calculations, stop-loss threshold adjustments, and direct links to sell. |
-| **`README.md`** | Documentation | Core repository documentation providing installation instructions, technology stack details, dependency requirements, and architecture summaries. |
-| **`requirements.txt`** | Python Dependencies | Lists the Python libraries required by the bridge scripts, specifically `yfinance` for Yahoo Finance market data retrieval. |
-| **`sell.php`** | PHP Web Page | Interface allowing users to sell partial or complete share quantities of an existing position at live market rates, crediting virtual proceeds and locking in realised P&L. |
-| **`stock_analysis.php`** | PHP Web Page | Multi-dimensional analytics interface offering portfolio equity snapshots, date-range filtering, technical trend charts (Chart.js), individual equity metrics, and CSV reporting. |
-| **`structure.md`** | Documentation | *(This file)* Comprehensive directory and file-level catalog explaining every component of the project. |
-| **`test_analysis_verification.php`** | PHP Test Script | Automated test script that validates portfolio snapshot generation, analysis math, and date-range filtering. |
-| **`test_system.php`** | PHP Test Script | End-to-end automated testing suite covering 11 critical trading, calculations, stop-loss triggers, database failover, and input validation scenarios. |
-| **`trade_history.php`** | PHP Web Page | Historical transaction ledger showing all completed virtual buy, sell, and automatic stop-loss orders with execution prices, quantities, dates, and realised P&L. |
+| **`.gitignore`** | Git Configuration | Excludes `.env*`, database credential/schema files (`config/database.php*`, `database/auth_schema.sql`, `database/init_db.php`, `database/schema.sql`, `*.sqlite*`), Python cache (`__pycache__/`), logs, and `monitor_heartbeat.json`. |
+| **`analysis.php`** | PHP Web Entry | Lightweight alias routing `/analysis.php` directly to `stock_analysis.php`. |
+| **`buy.php`** | PHP Web Page | Virtual buy order page featuring live stock price checks (with original currency & INR conversion breakdown), share quantity cost calculator, and optional Stop-Loss `%` / price inputs. |
+| **`composer.json`** | Project Metadata | Declares PHP dependencies (`phpmailer/phpmailer` `^7.1`). |
+| **`composer.lock`** | Lockfile | Exact resolved dependency versions installed by Composer in `vendor/`. |
+| **`dashboard.php`** | PHP Web Entry | Lightweight alias routing `/dashboard.php` directly to `index.php`. |
+| **`flow.readme`** | Documentation | Detailed end-to-end architecture, OTP auth flow, INR FX pipeline, core feature flows, ER diagram, and sequence diagrams. |
+| **`forgot_password.php`** | PHP Web Page | Password recovery request screen; triggers a time-limited token email via Gmail SMTP without revealing account existence. |
+| **`index.php`** | PHP Web Page | Authenticated main dashboard displaying 5 account KPI cards, live Yahoo Finance stock search, open positions table, and the 10 most recent virtual trades. |
+| **`login.php`** | PHP Web Page | User sign-in page with CSRF protection, email/password verification, Remember Me option, and rate-limited authentication. |
+| **`logout.php`** | PHP Web Entry | Destroys the active PHP session, clears remember-me cookies/tokens, and redirects safely to `login.php`. |
+| **`monitor_heartbeat.json`** | JSON Runtime File | Heartbeat state written by `python/monitor_stop_loss.py` tracking daemon status and last check timestamp. |
+| **`performance.php`** | PHP Web Page | **Trading Performance & Intelligence** overview listing all held and closed stocks traded by the user with P&L, order counts, stop-loss executions, and objective score `/10`. |
+| **`portfolio.php`** | PHP Web Page | Central portfolio management hub combining Period Filters & CSV Export, **Overall Portfolio Summary** (12 metrics), Current Holdings with Stop-Loss modal, **Portfolio Performance & Equity Growth** (30-day Chart.js curve & unrealised return rankings), and per-stock **Stock Outlook: Technical Signal Assessment**. |
+| **`README.md`** | Documentation | Setup instructions, plain-English simulator walkthrough, tech stack overview, and verification suite usage. |
+| **`requirements.txt`** | Python Dependencies | Specifies `yfinance>=0.2.38` for Yahoo Finance retrieval. |
+| **`reset_password.php`** | PHP Web Page | Validates SHA-256 reset tokens from password recovery links and lets the user save a strong new password. |
+| **`sell.php`** | PHP Web Page | Interface for partial or full liquidation of an open holding at live INR-converted prices, crediting proceeds and recording realised P&L. |
+| **`signup.php`** | PHP Web Page | New user registration page with strong-password validation, Terms acceptance, and 6-digit email OTP initiation. |
+| **`stock_analysis.php`** | PHP Web Page | Universal **Market-Wide Stock Research** page supporting company-name and ticker search for any listed stock (owned or unowned), Company Overview, `1D`–`5Y` Interactive Price Chart, 8 Technical Indicators, Financial Statements & Trends, Yahoo Finance News, and Rule-Based **AI Stock Verdict**. |
+| **`stock_performance.php`** | PHP Web Page | Individual stock trading audit page displaying stock metrics, complete recorded timeline (trades + stop-loss events), and the read-only **Generate Performance Summary** engine (`/10` weighted criteria evaluation + non-hindsight vs. hindsight review). |
+| **`structure.md`** | Documentation | *(This file)* File and folder reference across the workspace. |
+| **`test_analysis_verification.php`** | PHP Test Script | 13-test verification suite validating existing trading flows, Portfolio vs. Stock Analysis separation, P&L math, CSV export, and edge cases. |
+| **`test_auth_system.php`** | PHP Test Script | 12-test verification suite validating OTP deferred registration, weak password rejection, login, rate limiting, password reset, multi-user isolation, and logout. |
+| **`test_system.php`** | PHP Test Script | 11-test core trading suite covering virtual buys/sells, insufficient funds, weighted cost P&L, idempotent stop-loss execution, invalid symbols, failure fallbacks, and persistence. |
+| **`trade_history.php`** | PHP Web Page | Immutable chronological trade ledger for the active user with `ALL`, `BUY`, `SELL`, and `STOP_LOSS` filters plus FX execution metadata. |
+| **`verify_email.php`** | PHP Web Page | 6-digit OTP verification screen that activates the pending user account and provisions the ₹100,000 virtual trading balance. |
 
 ---
 
-## 📂 Directories & Sub-Files
+## Directories & Sub-Files
 
-### 1. `.vscode/` (IDE Configuration)
-Contains workspace-level developer settings for Visual Studio Code.
-- **`settings.json`**: Configures editor preferences, PHP linting paths, and workspace formatting options.
+### 1. `.vscode/` (Editor Settings)
+- **`settings.json`**: Workspace configuration for Visual Studio Code.
 
----
+### 2. `api/` (JSON & CLI Endpoints)
+- **`execute_stop_loss.php`**: Supports CLI (`--get-symbols`, `--prices=...`, `--mock`) and HTTP calls to evaluate active stop-losses atomically, execute virtual auto-sells, and record heartbeats.
+- **`monitor_status.php`**: Returns JSON daemon status and heartbeat timestamp for navbar polling.
+- **`stock_analysis.php`**: Serves JSON and file downloads across actions:
+  - `action=export_csv`: Exports filtered portfolio summary CSV.
+  - `action=history`: Returns 7d/30d/90d/1y historical prices, moving averages, RSI, volatility, and rule-based outlook in INR (used by Portfolio Stock Outlook).
+  - `action=summary`: Returns date-filtered portfolio summary and equity snapshots.
+  - `action=search`: Searches any company name or ticker worldwide via `research_search_stocks()`.
+  - `action=research`: Returns full market research payload (Overview, `1d`–`5y` chart, 8 technicals, financials, news, AI Stock Verdict).
+- **`stock_price.php`**: Live single-symbol quote endpoint converted to INR via `get_stock_quote()`.
 
-### 2. `api/` (Asynchronous JSON REST Endpoints)
-Lightweight backend scripts called asynchronously via JavaScript AJAX / `fetch()` calls:
-- **`execute_stop_loss.php`**: Evaluates all open positions against live or simulated market prices and triggers virtual sell orders when a stop-loss price threshold is breached.
-- **`monitor_status.php`**: Returns JSON data reflecting the health and last heartbeat of the background stop-loss monitoring process.
-- **`stock_analysis.php`**: Serves JSON data for technical chart timelines and handles on-the-fly CSV report exports for the analysis page.
-- **`stock_price.php`**: Accepts a stock symbol query, invokes the Python bridge (`python/stock_data.py`), caches recent prices in the database, and returns real-time market quotes.
-
----
-
-### 3. `assets/` (Static Frontend Web Assets)
-Contains user interface stylesheets, scripts, and libraries:
+### 3. `assets/` (Frontend Stylesheets & Scripts)
 - **`assets/css/`**:
-  - **`style.css`**: Master application stylesheet. Implements the Left-Sidebar dashboard layout and custom brand color palette (`#9FA0FF` Periwinkle, `#D5E8E6` Mint, `#FFF3E3` Warm Linen, `#FF7171` Coral Alert).
+  - **`style.css`**: Shared application stylesheet defining the `#eef0fb` canvas, `#0e1030` sidebar with `#c8ff4d` active highlights, `#3d35e0` primary controls, `#2b23a8` / `#1d1780` summary hero classes, white `20px`-radius cards, `#0b7a4f` / `#b4232f` P&L indicators, `Bricolage Grotesque` & `Instrument Sans` typography, responsive drawers, and horizontally scrollable tables.
+  - **`auth.css`**: Dedicated stylesheet for authentication pages (`login.php`, `signup.php`, `verify_email.php`, `forgot_password.php`, `reset_password.php`).
 - **`assets/js/`**:
-  - **`app.js`**: Core vanilla JavaScript. Powers live stock searching, dynamic order cost calculations, modal window controls, and periodic monitor status polling.
-  - **`chart.umd.min.js`**: Standalone local build of Chart.js used for technical market charts and equity curve visualizations without external CDNs.
+  - **`app.js`**: Vanilla JS powering Dashboard live quote search, Buy/Sell real-time cost & P&L calculators, Stop-Loss % <-> Price synchronization, simulation reset confirmation, and monitor heartbeat polling.
+  - **`auth.js`**: Client-side authentication UX helpers (password visibility toggles, password strength indicator, OTP digit input navigation/paste handling).
+  - **`chart.umd.min.js`**: Local offline Chart.js bundle powering Portfolio equity curves and Stock Analysis multi-timeframe charts.
 
----
+### 4. `config/` (Database & Environment Loading)
+- **`database.php`**: Loads environment configuration, manages singleton PDO connections to PostgreSQL (default `DB_NAME=stock`), and provides automatic transparent SQLite fallback (`database/simulator.sqlite`) with complete schema provisioning when PostgreSQL is offline.
+- **`database.php.bak`**: Backup snapshot of earlier database configuration logic.
 
-### 4. `config/` (System Configuration)
-Contains environment variable loading and database connection logic:
-- **`database.php`**: Database connection layer. Parses configuration from `.env`, initializes a PDO PostgreSQL connection, and provides automated, transparent SQLite fallback (`database/simulator.sqlite`) if PostgreSQL is unavailable.
-- **`database.php.bak`**: Backup copy of previous database connection logic.
+### 5. `database/` (SQL Schemas, Initializer & Local SQLite Fallback)
+- **`schema.sql`**: Idempotent PostgreSQL DDL defining `accounts`, `positions`, `trades`, `price_cache`, `exchange_rates`, `monitor_status`, and `portfolio_snapshots`.
+- **`auth_schema.sql`**: Idempotent PostgreSQL DDL creating `users`, `login_attempts`, `remember_tokens`, and multi-user `user_id` columns/indices across existing trading tables.
+- **`init_db.php`**: CLI setup utility (`C:\xampp\php\php.exe database/init_db.php`) that creates the configured PostgreSQL database if absent and applies `schema.sql` and `auth_schema.sql`.
+- **`init_db.php.bak` / `schema.sql.bak`**: Backups of earlier database setup scripts.
+- **`simulator.sqlite`**: Local SQLite fallback database automatically created and maintained when PostgreSQL is offline or during automated test runs.
 
----
+### 6. `includes/` (Shared Templates, Auth & Domain Engines)
+- **`header.php`**: Enforces `auth_require_login()`, loads fonts & `style.css`, renders the 6-item `#0e1030` left sidebar (`Dashboard`, `Portfolio`, `Buy Stocks`, `Trade History`, `Stock Analysis`, `Performance`), sidebar Virtual Cash card, user profile & Logout button, and sticky topbar (`Monitor Active/Inactive` pill + `Reset Balance`).
+- **`footer.php`**: Renders page footer, Stop-Loss Monitor instructions modal (`#monitorModal`), mobile sidebar helper, and loads `assets/js/app.js`.
+- **`auth.php`**: Security & authentication module handling sessions, CSRF tokens, brute-force rate limiting, OTP email signup (`pending_registrations`), PHPMailer Gmail SMTP delivery, login/logout, remember-me cookies, and password reset.
+- **`functions.php`**: Core trading and portfolio engine — database initialization, FX rate caching & INR conversion (`get_exchange_rate_to_inr()`), live quotes, `execute_buy_stock()`, `execute_sell_stock()`, `evaluate_stop_losses()`, `get_portfolio_analysis_summary()`, `get_stock_history_and_indicators()`, `record_daily_portfolio_snapshot()`, and CSV export.
+- **`stock_research.php`**: Market-wide research engine (`research_search_stocks()`, `research_get_stock_analysis()`, `research_interpret_technicals()`, `research_generate_ai_verdict()`) converting global financials/technicals into INR and producing transparent rule-based verdicts.
+- **`performance_engine.php`**: Read-only Trading Performance & Intelligence engine (`perf_log_stock_activity()`, `perf_get_all_user_stocks_summary()`, `perf_get_individual_stock_data()`) evaluating user trade discipline on a 10-point scale across 5 criteria.
 
-### 5. `database/` (Schemas, Migrations & SQLite Fallback)
-Contains database definition files, initialization utilities, and local offline database storage:
-- **`init_db.php`**: CLI setup script (`php database/init_db.php`) that connects to PostgreSQL, creates the target database if missing, and applies `schema.sql`.
-- **`init_db.php.bak`**: Backup copy of previous database initialization script.
-- **`schema.sql`**: Idempotent PostgreSQL DDL script creating all system tables:
-  - `accounts`: Stores virtual cash balance and currency.
-  - `positions`: Stores open stock quantities, average buy prices, and stop-loss rules.
-  - `trades`: Ledger of all executed purchases, sales, and stop-loss events.
-  - `price_cache`: Caches recent Yahoo Finance price lookups to reduce API latency.
-  - `monitor_status`: Stores stop-loss robot running state and heartbeats.
-  - `portfolio_snapshots`: Daily equity snapshots for portfolio performance tracking.
-- **`schema.sql.bak`**: Backup copy of earlier database schema.
-- **`simulator.sqlite`**: Local SQLite database file automatically created and used when running without a live PostgreSQL server.
+### 7. `python/` (Yahoo Finance Bridge & Background Daemon)
+- **`stock_data.py`**: Executed by PHP to fetch Yahoo Finance data across multiple CLI modes: single quote (`SYMBOL`), `--batch`, `--history --period`, `--fx CUR`, `--search QUERY`, and `--research --period`, plus `--mock` fallback data.
+- **`monitor_stop_loss.py`**: Continuous background monitor checking active stop-loss positions against INR-converted market prices on a configurable interval and triggering `api/execute_stop_loss.php`.
 
----
+### 8. `stock_ui/` (Standalone Prototype)
+- **`index.html` / `style.css`**: Earlier standalone static HTML/CSS UI prototype preserved for reference; not routed by the live PHP app.
 
-### 6. `includes/` (Modular Shared Templates & Business Logic)
-Reusable components included across web pages:
-- **`header.php`**: Common page header template. Outputs the Left-Sidebar navigation menu (with brand logo, active route highlighting, and virtual cash snapshot), top notification banner, and top utility bar.
-- **`footer.php`**: Common page footer template. Closes page layout tags, displays system timestamps, renders the stop-loss monitor instructions modal, and loads `assets/js/app.js`.
-- **`functions.php`**: Core backend business logic library (over 58KB of validated functions). Handles:
-  - Account balance management & simulation resets.
-  - Buy/sell order validations & transaction management.
-  - Position calculations (unrealised & realised P&L).
-  - Background Python execution bridges for quote lookups.
-  - SQLite and PostgreSQL query abstraction.
-
----
-
-### 7. `python/` (Market Data Engine & Stop-Loss Daemon)
-Python scripts bridging real-world financial data with the PHP application:
-- **`monitor_stop_loss.py`**: Background CLI process (`python python/monitor_stop_loss.py`). Polls live prices every 30 seconds, compares current prices against position stop-loss thresholds, automatically executes stop-loss sell orders, and updates `monitor_heartbeat.json`.
-- **`stock_data.py`**: Python script executed via `shell_exec` by PHP. Queries the Yahoo Finance API via `yfinance` to retrieve live stock quotes, company names, currency codes, and historical daily prices.
-
----
-
-### 8. `stock_ui/` (Standalone UI Showcase & Prototype)
-An independent, standalone mockup demonstrating the platform's visual design and interaction flow:
-- **`index.html`**: Complete standalone single-page trading UI containing tabs for Overview, Watchlist, Portfolio, Order Desk, Technical Analysis, and Settings with interactive modals and Chart.js integration.
-- **`style.css`**: Stylesheet importing the main application tokens and defining tab transition animations.
-
----
-
-### 9. `vendor/` (Composer Third-Party Libraries)
-Third-party libraries managed by Composer:
-- **`autoload.php`**: Central PSR-4 autoloader for Composer packages.
-- **`composer/`**: Composer internal configuration, package manifests, and class maps.
-- **`phpmailer/phpmailer/`**: Full PHPMailer package used for sending transaction emails, verification codes, and alerts over Gmail SMTP.
-
----
-
-## 🔄 Architectural Data Flow
-
-```
-[Web Browser / User]
-       │
-       ▼
- [PHP Web Pages] (index.php, buy.php, sell.php, portfolio.php, stock_analysis.php)
-       │
-       ├──> [includes/header.php & includes/footer.php] (Left-Sidebar Layout & Navigation)
-       ├──> [assets/css/style.css & assets/js/app.js]   (UI Tokens, AJAX & Interactive Calculations)
-       ├──> [includes/functions.php]                   (Core Financial Logic & DB Transactions)
-       │           │
-       │           ├──> [config/database.php]
-       │           │          │
-       │           │          ├──> [PostgreSQL Database (Primary)]
-       │           │          └──> [database/simulator.sqlite (Zero-Config Fallback)]
-       │           │
-       │           └──> [python/stock_data.py]
-       │                      │
-       │                      ▼
-       │               [Yahoo Finance API (yfinance)]
-       │
-       └──> [python/monitor_stop_loss.py] ──> (24/7 Automated Stop-Loss Trigger Robot)
-```
-
----
-*Generated: November 2026 &bull; Project: StockPlus Paper Trading Simulator*
-
+### 9. `vendor/` (Composer Packages)
+- **`autoload.php`**, **`composer/`**, **`phpmailer/phpmailer/`**: PHPMailer library installed via Composer for Gmail SMTP TLS delivery.

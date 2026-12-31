@@ -1,402 +1,331 @@
 # System Flow & Architecture Specification
-**Project:** StockPulse - Stock Market Automated Paper Trading Simulator  
+**Project:** StockPulse / StockPlus - Stock Market Automated Paper Trading Simulator  
 **File:** `flow.readme`  
-**Version:** 2.0  
-**Stack:** PHP 8.0+, Vanilla JavaScript, CSS3, PostgreSQL (with SQLite Fallback), Python 3.12 (`yfinance`)
+**Stack:** PHP 8.0+, Vanilla JavaScript, CSS3, PostgreSQL 12+ (with SQLite Automatic Fallback), Python 3.12 (`yfinance`), PHPMailer (Gmail SMTP)
 
 ---
 
-## 📑 Table of Contents
+## Table of Contents
 1. [Executive Summary & Core Concept](#1-executive-summary--core-concept)
 2. [End-to-End Ecosystem Architecture](#2-end-to-end-ecosystem-architecture)
-3. [Complete User Journey & Lifecycle Flowchart](#3-complete-user-journey--lifecycle-flowchart)
-4. [Authentication & Session Flow (Login / Logout Lifecycle)](#4-authentication--session-flow-login--logout-lifecycle)
-   - [4.1 Registration & Account Provisioning](#41-registration--account-provisioning)
-   - [4.2 Login & Authentication Guard](#42-login--authentication-guard)
-   - [4.3 Session Validation & Route Protection](#43-session-validation--route-protection)
-   - [4.4 Logout & Session Teardown](#44-logout--session-teardown)
-5. [Core Trading & Simulation Flows](#5-core-trading--simulation-flows)
-   - [5.1 Dashboard Metric Aggregation Flow (`index.php`)](#51-dashboard-metric-aggregation-flow-indexphp)
-   - [5.2 Stock Search & Live Analysis Flow (`stock_analysis.php`)](#52-stock-search--live-analysis-flow-stock_analysisphp)
-   - [5.3 Virtual Buy Order Flow (`buy.php`)](#53-virtual-buy-order-flow-buyphp)
-   - [5.4 Portfolio & Manual Sell Flow (`portfolio.php` / `sell.php`)](#54-portfolio--manual-sell-flow-portfoliophp--sellphp)
-   - [5.5 Background Automated Stop-Loss Monitor (`monitor_stop_loss.py`)](#55-background-automated-stop-loss-monitor-monitor_stop_losspy)
-   - [5.6 Trade Ledger & Audit History Flow (`trade_history.php`)](#56-trade-ledger--audit-history-flow-trade_historyphp)
-   - [5.7 Simulation Reset Flow](#57-simulation-reset-flow)
-6. [Database Schema & Entity Relationship (ER) Flow](#6-database-schema--entity-relationship-er-flow)
-7. [Sequence Diagrams](#7-sequence-diagrams)
-   - [Sequence 1: User Login & Session Establishment](#sequence-1-user-login--session-establishment)
-   - [Sequence 2: Stock Analysis & Technical Indicator Computation](#sequence-2-stock-analysis--technical-indicator-computation)
-   - [Sequence 3: Virtual Buy Order with Stop-Loss Configuration](#sequence-3-virtual-buy-order-with-stop-loss-configuration)
-   - [Sequence 4: 24/7 Automated Stop-Loss Trigger & Execution](#sequence-4-247-automated-stop-loss-trigger--execution)
-   - [Sequence 5: Secure User Logout & Cleanup](#sequence-5-secure-user-logout--cleanup)
-8. [Failure Handling & Offline Resilience](#8-failure-handling--offline-resilience)
+3. [Complete User Journey & Navigation Flow](#3-complete-user-journey--navigation-flow)
+4. [Authentication, OTP Onboarding & Multi-User Isolation](#4-authentication-otp-onboarding--multi-user-isolation)
+   - [4.1 Two-Step Registration & 6-Digit OTP Verification](#41-two-step-registration--6-digit-otp-verification)
+   - [4.2 Login, Rate Limiting & Remember-Me](#42-login-rate-limiting--remember-me)
+   - [4.3 Password Recovery (`forgot_password.php` / `reset_password.php`)](#43-password-recovery-forgot_passwordphp--reset_passwordphp)
+   - [4.4 Session Guard, Multi-User Isolation & Logout](#44-session-guard-multi-user-isolation--logout)
+5. [Automatic Multi-Currency Conversion to INR (₹)](#5-automatic-multi-currency-conversion-to-inr-)
+6. [Core Application & Trading Flows](#6-core-application--trading-flows)
+   - [6.1 Dashboard (`index.php` / `dashboard.php`)](#61-dashboard-indexphp--dashboardphp)
+   - [6.2 Portfolio, Summary, Equity Growth & Stock Outlook (`portfolio.php`)](#62-portfolio-summary-equity-growth--stock-outlook-portfoliophp)
+   - [6.3 Virtual Buy Order Flow (`buy.php`)](#63-virtual-buy-order-flow-buyphp)
+   - [6.4 Virtual Sell Order Flow (`sell.php`)](#64-virtual-sell-order-flow-sellphp)
+   - [6.5 Trade Ledger & Audit History (`trade_history.php`)](#65-trade-ledger--audit-history-trade_historyphp)
+   - [6.6 Market-Wide Stock Analysis & AI Stock Verdict (`stock_analysis.php` / `analysis.php`)](#66-market-wide-stock-analysis--ai-stock-verdict-stock_analysisphp--analysisphp)
+   - [6.7 Trading Performance & Intelligence (`performance.php` / `stock_performance.php`)](#67-trading-performance--intelligence-performancephp--stock_performancephp)
+   - [6.8 Automated Stop-Loss Monitor Daemon (`monitor_stop_loss.py`)](#68-automated-stop-loss-monitor-daemon-monitor_stop_losspy)
+   - [6.9 Simulation Reset Flow](#69-simulation-reset-flow)
+7. [Database Schema & Entity Relationship (ER) Model](#7-database-schema--entity-relationship-er-model)
+8. [Sequence Diagrams](#8-sequence-diagrams)
+9. [Failure Handling & Offline Resilience](#9-failure-handling--offline-resilience)
 
 ---
 
 ## 1. Executive Summary & Core Concept
 
-**StockPulse** is a full-featured, zero-risk financial paper-trading simulator designed to replicate real-world stock market trading. 
+**StockPulse** (also branded **StockPlus**) is a multi-user, zero-risk stock paper-trading simulator combining real-world Yahoo Finance pricing with automated stop-loss monitoring, INR currency normalization, global equity research, and objective post-trade performance intelligence:
 
-* **Virtual Capital:** Every user begins with a virtual balance (default ₹100,000 / $10,000).
-* **Real-time Live Market Data:** Stock quotes, market prices, and historical records are streamed directly from Yahoo Finance via a specialized Python bridge (`yfinance`).
-* **Zero Financial Risk:** No real brokers or actual funds are involved. Orders are executed virtually against live market prices.
-* **Automated Safety Protection:** A continuous background daemon monitors open positions against user-defined stop-loss prices, automatically triggering simulated market-sell orders when downside risk thresholds are breached.
+* **Isolated Virtual Capital:** Every verified user receives an independent virtual cash account defaulting to `₹100,000.00` (`INR`) with zero cross-account data sharing.
+* **Live Global Market Data:** Equities across NSE/BSE India (e.g., `RELIANCE.NS`, `TCS.NS`) and international exchanges (e.g., `AAPL`, `MSFT`, `NVDA`, `TSLA`, `7203.T`, `HSBA.L`) are retrieved live via Python `yfinance`.
+* **Application-Wide INR Display & Accounting:** Foreign share prices are converted into Indian Rupees (`₹`) using cached live FX rates (`open.er-api.com` cached in `exchange_rates`) while persisting original currency metadata (`original_currency`, `original_price`, `exchange_rate`, `converted_price`).
+* **24/7 Stop-Loss Protection:** A Python background monitor evaluates open positions against user-configured stop-loss prices and triggers atomic simulated market-sell orders via `api/execute_stop_loss.php`.
+* **Three Specialized Analytics Views:**
+  1. **Portfolio (`portfolio.php`):** Central holdings, Stop-Loss configuration, Overall Portfolio Summary (12 metrics), Equity Growth chart, and per-stock **Stock Outlook: Technical Signal Assessment**.
+  2. **Stock Analysis (`stock_analysis.php`):** Universal market-wide stock research for **any** company or ticker (owned or unowned), including multi-timeframe charts, 8 technical indicators, financials, Yahoo Finance news, and a transparent rule-based **AI Stock Verdict**.
+  3. **Performance (`performance.php` & `stock_performance.php`):** Read-only audit of the active user's actual trades and stop-loss logs, scoring each stock out of `10` without hindsight bias.
 
 ---
 
 ## 2. End-to-End Ecosystem Architecture
 
-The application is structured into four cooperative tiers:
-
 ```
-┌────────────────────────────────────────────────────────────────────────┐
-│                          1. Client Layer (Browser)                     │
-│  - Responsive UI (Vanilla JS, CSS3, Google Fonts)                      │
-│  - Interactive Price & Indicator Charts (Chart.js)                     │
-│  - Real-time Status Badges (Stop-Loss Heartbeat, P&L Color Codes)     │
-└───────────────────────────────────┬────────────────────────────────────┘
-                                    │ HTTP / HTTPS (GET / POST / AJAX)
-                                    ▼
-┌────────────────────────────────────────────────────────────────────────┐
-│                          2. Application Layer (PHP 8.0+)               │
-│  - Session Management & Route Authentication (`auth_check`)            │
-│  - Order Execution Engine (`execute_buy_stock`, `execute_sell_stock`)   │
-│  - Portfolio Math (Floating P&L, Realised P&L, Weighted Cost Basis)    │
-│  - JSON REST Endpoints (`/api/stock_price.php`, `/api/stock_analysis`) │
-└───────────────────┬──────────────────────────────────┬─────────────────┘
-                    │ PDO Transactions                 │ Subprocess IPC
-                    ▼                                  ▼
-┌───────────────────────────────────┐  ┌─────────────────────────────────┐
-│     3. Data Persistence Layer     │  │   4. Market Intelligence Layer  │
-│ - PostgreSQL (Primary Engine)     │  │ - Python 3.12 (`stock_data.py`) │
-│ - SQLite (Automatic Fallback)     │  │ - `yfinance` Market Fetcher     │
-│ - Tables: `users`, `accounts`,    │  │ - Background Monitor Daemon     │
-│   `positions`, `trades`,          │  │   (`monitor_stop_loss.py`)      │
-│   `price_cache`, `monitor_status` │  │ - Yahoo Finance Cloud API       │
-└───────────────────────────────────┘  └─────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                           1. Client Layer (Browser)                         │
+│  - Responsive UI (Vanilla JS, CSS3, Bricolage Grotesque & Instrument Sans)  │
+│  - Chart.js Visualizations (Equity Curve & Multi-Timeframe Stock Charts)    │
+│  - Real-time AJAX Search, Cost Calculators & Stop-Loss Status Polling       │
+└───────────────────────────────────────┬─────────────────────────────────────┘
+                                        │ HTTP / HTTPS (GET / POST / JSON)
+                                        ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                           2. Application Layer (PHP 8.0+)                   │
+│  - Auth & Security (`includes/auth.php`): OTP Signup, Login, CSRF, Limits   │
+│  - Core Trading (`includes/functions.php`): Buy/Sell, FX-to-INR, Stop-Loss  │
+│  - Market Research (`includes/stock_research.php`): Indicators & AI Verdict │
+│  - Trade Review (`includes/performance_engine.php`): /10 Score & Timeline   │
+│  - JSON Endpoints (`api/stock_price.php`, `stock_analysis.php`, etc.)       │
+└───────────────────┬───────────────────────────────────────┬─────────────────┘
+                    │ PDO (Prepared + Transactions)         │ proc_open / CLI
+                    ▼                                       ▼
+┌───────────────────────────────────────┐ ┌───────────────────────────────────┐
+│        3. Persistence Layer           │ │    4. Market & Mail Services      │
+│ - PostgreSQL 12+ (Primary DB)         │ │ - `python/stock_data.py`          │
+│ - SQLite (`simulator.sqlite` fallback)│ │   (quotes, search, history, news) │
+│ - 12 Tables: `users`, `accounts`,     │ │ - `python/monitor_stop_loss.py`   │
+│   `positions`, `trades`, `price_cache`│ │   (24/7 stop-loss daemon)         │
+│   `exchange_rates`, `stock_activity_*`│ │ - PHPMailer via Gmail SMTP (587)  │
+└───────────────────────────────────────┘ └───────────────────────────────────┘
 ```
 
 ---
 
-## 3. Complete User Journey & Lifecycle Flowchart
+## 3. Complete User Journey & Navigation Flow
 
-The following flowchart outlines the entire lifecycle of a user interacting with the platform from entry to exit:
+Sidebar navigation enforces the 6-item hierarchy defined in `includes/header.php`:
+1. **Dashboard** (`index.php` / `dashboard.php`)
+2. **Portfolio** (`portfolio.php`)
+3. **Buy Stocks** (`buy.php`)
+4. **Trade History** (`trade_history.php`)
+5. **Stock Analysis** (`stock_analysis.php` / `analysis.php`)
+6. **Performance** (`performance.php` -> `stock_performance.php`)
 
 ```mermaid
 flowchart TD
-    Start([User Opens Browser]) --> AuthCheck{Is Session Authenticated?}
-    
-    %% Authentication & Onboarding
-    AuthCheck -- No --> LoginPage[Display Login Page /login.php]
-    LoginPage --> HasAccount{Existing Account?}
-    HasAccount -- No --> RegisterPage[Register / Create Account]
-    RegisterPage --> HashPassword[Hash Password bcrypt/argon2]
-    HashPassword --> InitAccount[Provision ₹100,000 Virtual Balance]
-    InitAccount --> LoginPage
-    HasAccount -- Yes --> SubmitLogin[Submit Email & Password]
-    SubmitLogin --> VerifyCreds{Credentials Valid?}
-    VerifyCreds -- No --> LoginError[Show Error Flash Message] --> LoginPage
-    VerifyCreds -- Yes --> CreateSession[Generate Secure Session ID & Token]
-    CreateSession --> RedirectDash[Redirect to Dashboard index.php]
-    
-    %% Authenticated App Flow
-    AuthCheck -- Yes --> Dashboard[Dashboard index.php]
-    RedirectDash --> Dashboard
-    
-    Dashboard --> NavChoice{User Navigation Choice}
-    
-    %% Navigation Paths
-    NavChoice -->|1. Research Stocks| Analysis[Stock Analysis Page stock_analysis.php]
-    NavChoice -->|2. Place New Order| BuyPage[Buy Stocks Page buy.php]
-    NavChoice -->|3. View Open Holdings| PortfolioPage[Portfolio Page portfolio.php]
-    NavChoice -->|4. Audit Transactions| TradeHistory[Trade History trade_history.php]
-    NavChoice -->|5. Reset Simulator| ResetBalance[Reset Virtual Capital Action]
-    NavChoice -->|6. Terminate Session| LogoutAction[Logout Action /logout.php]
-    
-    %% Analysis Flow
-    Analysis --> InputTicker[Input Stock Symbol e.g., RELIANCE.NS, AAPL]
-    InputTicker --> PyAnalysis[Python computes RSI, MACD, SMA, Valuation]
-    PyAnalysis --> RenderCharts[Render Interactive Chart.js & Trade Verdict]
-    RenderCharts --> QuickBuy[Click 'Quick Buy' Button] --> BuyPage
-    
-    %% Buy Flow
-    BuyPage --> FetchLiveQuote[Fetch Live Yahoo Finance Price via API]
-    FetchLiveQuote --> ConfigureOrder[Enter Quantity + Optional Stop-Loss]
-    ConfigureOrder --> CashCheck{Available Cash >= Total Cost?}
-    CashCheck -- No --> RejectBuy[Display Insufficient Funds Notice]
-    CashCheck -- Yes --> DeductCash[Deduct Cash & Insert/Update Position]
-    DeductCash --> LogBuyTrade[Write BUY Entry to Trade Ledger]
-    LogBuyTrade --> PortfolioPage
-    
-    %% Portfolio & Sell Flow
-    PortfolioPage --> UpdateSL[Edit Stop-Loss Price / Percentage]
-    PortfolioPage --> SellAction[Click Sell Stock]
-    SellAction --> SellPage[Sell Stocks Page sell.php]
-    SellPage --> CheckQty{Quantity Held >= Sell Qty?}
-    CheckQty -- No --> RejectSell[Display Invalid Quantity Error]
-    CheckQty -- Yes --> CalcPnL[Calculate Realised Profit/Loss]
-    CalcPnL --> CreditCash[Credit Proceeds to Virtual Balance]
-    CreditCash --> LogSellTrade[Write SELL Entry to Trade Ledger]
-    LogSellTrade --> TradeHistory
-    
-    %% Background Stop-Loss Daemon
-    subgraph Background_Monitoring_Daemon [24/7 Automated Stop-Loss Engine]
-        DaemonRun[monitor_stop_loss.py Running] --> PollPositions[Fetch Open Positions with Stop-Loss]
-        PollPositions --> QueryYF[Query Live Yahoo Finance Prices]
-        QueryYF --> SLTriggered{Live Price <= Stop-Loss Price?}
-        SLTriggered -- Yes --> AutoSellAPI[Call api/execute_stop_loss.php]
-        AutoSellAPI --> Liquidate[Execute Market Sell & Credit Virtual Balance]
-        Liquidate --> LogSLTrade[Write STOP_LOSS_TRIGGERED to Ledger]
-        SLTriggered -- No --> SleepInterval[Sleep 30 Seconds] --> PollPositions
+    Start([Visitor Opens App]) --> AuthCheck{Authenticated Session or Remember Token?}
+
+    AuthCheck -- No --> Login[login.php]
+    Login -->|New User| Signup[signup.php]
+    Signup -->|Valid Input + Password Strength| PendingOTP[Store Hash in pending_registrations & Send 6-Digit OTP via Gmail SMTP]
+    PendingOTP --> VerifyOTP[verify_email.php]
+    VerifyOTP -->|Valid Unexpired OTP| CreateUser[Create user in users + Provision ₹100,000 in accounts]
+    CreateUser --> Login
+
+    Login -->|Forgot Password| Forgot[forgot_password.php]
+    Forgot -->|Token Email Sent| Reset[reset_password.php] --> Login
+
+    Login -->|Valid Email + Password| SessionStart[Regenerate Session ID & Set user_id] --> Dashboard[index.php Dashboard]
+    AuthCheck -- Yes --> Dashboard
+
+    Dashboard --> Nav{Sidebar Navigation}
+    Nav --> Portfolio[portfolio.php: Summary, Holdings, Equity Growth, Stop-Loss & Technical Outlook]
+    Nav --> Buy[buy.php: Quote Lookup, INR FX Conversion, Buy Order & Optional Stop-Loss]
+    Nav --> History[trade_history.php: Filtered Audit Ledger]
+    Nav --> Analysis[stock_analysis.php: Market-Wide Search, Charts, Technicals, Financials, News & AI Verdict]
+    Nav --> Performance[performance.php / stock_performance.php: Actual Trade Timeline & /10 Performance Summary]
+    Portfolio -->|Sell Button| Sell[sell.php: Partial/Full Sale & Realised P&L]
+
+    subgraph Daemon [24/7 Background Stop-Loss Monitor]
+        Poll[monitor_stop_loss.py polls open positions] --> Check{Live Price INR <= Stop-Loss Price?}
+        Check -- Yes --> ExecSL[Invoke api/execute_stop_loss.php -> Auto SELL]
+        Check -- No --> Wait[Sleep interval & update monitor_status + heartbeat] --> Poll
     end
-    
-    %% Logout Flow
-    LogoutAction --> ClearSession[Destroy Session Data & Expire Cookie]
-    ClearSession --> RedirectLogin[Redirect to login.php with Flash Confirmation]
-    RedirectLogin --> End([User Logged Out Safely])
+
+    Nav --> Logout[logout.php] --> Destroy[Clear remember_tokens cookie, $_SESSION & session cookie] --> Login
 ```
 
 ---
 
-## 4. Authentication & Session Flow (Login / Logout Lifecycle)
+## 4. Authentication, OTP Onboarding & Multi-User Isolation
 
-Authentication ensures multi-user isolation, private portfolio balances, confidential trade records, and secure session management.
+Managed by `includes/auth.php`:
 
-### 4.1 Registration & Account Provisioning
-1. **User Input:** New trader submits username, email, and password.
-2. **Password Security:** Password is encrypted using `password_hash($password, PASSWORD_BCRYPT, ['cost' => 12])`.
-3. **Database Insertion:**
-   - Creates a record in the `users` table.
-   - Automatically initializes a linked virtual account in `accounts` table with `id = users.id`, `balance = 100000.00`, and `currency = 'INR'` (or user preference).
-4. **Onboarding Complete:** User is redirected to `login.php` with a success notification.
+### 4.1 Two-Step Registration & 6-Digit OTP Verification
+1. User submits Full Name, Email, Password, Confirm Password, and Terms checkbox on `signup.php` with a valid CSRF token (`csrf_field()`).
+2. `validate_password_strength()` enforces at least 8 characters, uppercase, lowercase, number, and symbol.
+3. `auth_register()` checks if the email already exists in `users`, hashes the password with `password_hash(..., PASSWORD_DEFAULT)`, generates a cryptographically random 6-digit OTP, and stores the SHA-256 OTP hash + expiry in `pending_registrations` (without creating an unverified `users` row yet).
+4. `auth_send_verification_otp_email()` sends the 6-digit OTP email through Composer's `PHPMailer` using Gmail SMTP (`smtp.gmail.com:587`, TLS) configured via `.env`.
+5. On `verify_email.php`, `auth_verify_otp()` validates the OTP hash and expiry, inserts the verified user into `users` (`is_verified = true`), creates their linked `accounts` row (`₹100,000.00`), deletes the pending record, and allows sign-in. Users can also request a fresh code via `auth_resend_otp()`.
 
-### 4.2 Login & Authentication Guard
-1. **Credentials Submission:** User posts email/username and password over HTTPS.
-2. **Credential Verification:**
-   - Query user record by email.
-   - Check password using `password_verify($password, $user['password_hash'])`.
-3. **Session Hardening:**
-   - On successful verification, call `session_regenerate_id(true)` to defend against session fixation attacks.
-   - Store minimal, safe session state:
-     ```php
-     $_SESSION['user_id'] = (int)$user['id'];
-     $_SESSION['user_name'] = $user['username'];
-     $_SESSION['user_email'] = $user['email'];
-     $_SESSION['logged_in_at'] = time();
-     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
-     ```
-4. **Routing:** Redirect to `index.php` (or original destination if stored in `$_GET['redirect']`).
+### 4.2 Login, Rate Limiting & Remember-Me
+1. `login.php` verifies CSRF and passes email/password to `auth_login()`.
+2. `check_login_rate_limit()` enforces a strict cap of **5 failed attempts per 15 minutes** tracked in `login_attempts` (by IP and/or email).
+3. On success:
+   - Clears prior failed attempts (`clear_login_attempts()`),
+   - Calls `session_regenerate_id(true)` to prevent session fixation,
+   - Calls `auth_ensure_user_account($userId)` to guarantee an isolated `accounts` row exists,
+   - Optionally sets a 30-day HTTP-only `remember_tokens` cookie if **Remember Me** is checked.
 
-### 4.3 Session Validation & Route Protection
-Every protected page (`index.php`, `portfolio.php`, `buy.php`, `sell.php`, `trade_history.php`, `stock_analysis.php`) executes an authentication gatekeeper at the top of the script:
+### 4.3 Password Recovery (`forgot_password.php` / `reset_password.php`)
+- `auth_request_password_reset()` always responds with a generic confirmation message without leaking whether an email exists.
+- Generates a time-limited token stored as SHA-256 in `users.reset_token_hash` with `reset_expiry`, emails a reset link via `PHPMailer`, and invalidates the token after `auth_reset_password()` updates `password_hash`.
 
-```
-[Incoming HTTP Request] 
-         │
-         ▼
-[Check isset($_SESSION['user_id'])]
-   ├── FALSE ──> Redirect to `/login.php?redirect=` . urlencode($_SERVER['REQUEST_URI'])
-   └── TRUE  ──> Verify Session Inactivity Timeout (< 2 Hours)
-                  ├── Expired ──> Destroy Session & Redirect with 'Session timed out'
-                  └── Valid   ──> Update $_SESSION['last_activity'] = time() & Render Page
-```
-
-### 4.4 Logout & Session Teardown
-1. **Trigger:** User clicks the **"Logout"** button situated in the top navigation bar or user dropdown.
-2. **Backend Execution (`logout.php`):**
-   - Unset all values: `$_SESSION = [];`
-   - Delete the HTTP cookie:
-     ```php
-     if (ini_get("session.use_cookies")) {
-         $params = session_get_cookie_params();
-         setcookie(session_name(), '', time() - 42000,
-             $params["path"], $params["domain"],
-             $params["secure"], $params["httponly"]
-         );
-     }
-     ```
-   - Destroy session on server: `session_destroy();`
-3. **Redirection:** Redirect user to `login.php?status=logged_out` with an informational banner: *"You have been logged out safely."*
+### 4.4 Session Guard, Multi-User Isolation & Logout
+- `includes/header.php` and protected pages invoke `auth_require_login()` (skipped in CLI test/cron execution).
+- Every query across `accounts`, `positions`, `trades`, `portfolio_snapshots`, and `stock_activity_logs` filters strictly by `user_id = get_current_user_id()`.
+- `logout.php` invokes `auth_logout()` which revokes any active `remember_tokens` DB hash, expires cookies, clears `$_SESSION`, destroys the session, and redirects to `login.php`.
 
 ---
 
-## 5. Core Trading & Simulation Flows
+## 5. Automatic Multi-Currency Conversion to INR (₹)
 
-### 5.1 Dashboard Metric Aggregation Flow (`index.php`)
-1. **Query Account Balances:** Retrieves current cash from `accounts`.
-2. **Retrieve Open Positions:** Queries all rows from `positions` for the logged-in user.
-3. **Live Market Price Synchronization:**
-   - Executes Python `stock_data.py --price-cache` to retrieve latest quotes.
-   - Calculates **Current Portfolio Market Value** = $\sum (\text{Quantity}_i \times \text{Current Price}_i)$.
-   - Calculates **Invested Cost Basis** = $\sum (\text{Quantity}_i \times \text{Average Buy Price}_i)$.
-   - Calculates **Total Unrealised Floating P&L** = $\text{Market Value} - \text{Cost Basis}$.
-   - Calculates **Overall Net P&L** = $(\text{Available Cash} + \text{Portfolio Value}) - \text{Initial Balance}$.
-4. **Heartbeat Check:** Reads `monitor_heartbeat.json` or queries `monitor_status` table to verify if the automated stop-loss monitor is running.
+All monetary displays and virtual cash accounting across StockPulse operate in **Indian Rupees (`INR` / `₹`)**:
 
----
-
-### 5.2 Stock Search & Live Analysis Flow (`stock_analysis.php`)
-1. **User Search:** User inputs any global stock ticker (`RELIANCE.NS`, `TCS.NS`, `INFY.NS`, `AAPL`, `MSFT`, `TSLA`).
-2. **Bridge Execution:** PHP invokes `python python/stock_data.py --analysis <SYMBOL>`.
-3. **Data Generation & Modeling:**
-   - 1-Year historical OHLCV pricing fetched from Yahoo Finance.
-   - Computes Moving Averages: SMA (20, 50, 200), EMA (12, 26).
-   - Computes Momentum & Volatility: RSI (14-day), MACD (12, 26, 9), Bollinger Bands, ATR.
-   - Evaluates Fundamentals: P/E Ratio, P/B Ratio, EPS, Dividend Yield, Market Capitalization, 52-Week Range.
-   - Calculates Composite Quantitative Score: `STRONG BUY`, `BUY`, `HOLD`, `SELL`, or `STRONG SELL`.
-4. **Interactive Visualization:** Renders interactive Line/Candlestick charts via Chart.js with responsive timeframe selectors (1M, 3M, 6M, 1Y, 5Y).
-5. **Direct Action:** Provides a direct `[Buy <SYMBOL>]` link that automatically pre-populates `buy.php?symbol=<SYMBOL>`.
+1. **Currency Metadata Detection (`python/stock_data.py`):** Identifies the native exchange currency (`USD`, `EUR`, `GBP`, `JPY`, `INR`, etc.) and handles minor-unit quoting (such as `.L` stocks quoted in GBp/pence by converting `GBp -> GBP / 100`).
+2. **Exchange-Rate Resolution (`get_exchange_rate_to_inr()` in `includes/functions.php`):**
+   - Returns `1.0` immediately for `INR`.
+   - Checks cached rates in `exchange_rates` (PostgreSQL/SQLite) before expiry.
+   - Fetches fresh live FX rates via `https://open.er-api.com/v6/latest/{currency}` (with Python `stock_data.py --fx` fallback) and caches rates for 160+ currencies.
+   - Refuses to perform mock symbol swapping; handles missing rates cleanly with diagnostic errors.
+3. **Audit Transparency:** Both `positions` and `trades` store `original_currency`, `original_price` / `original_average_buy_price`, `exchange_rate`, and `converted_price` alongside `INR` ledger totals.
 
 ---
 
-### 5.3 Virtual Buy Order Flow (`buy.php`)
-1. **Symbol & Quantity Selection:** User inputs symbol and share count.
-2. **Live Price Discovery:**
-   - Frontend calls `api/stock_price.php?symbol=<SYMBOL>`.
-   - Returns company name, currency symbol, current price, and 24h delta.
-3. **Stop-Loss Configuration:**
-   - User can input an explicit stop-loss price (e.g. ₹1,150.00) OR a percentage threshold (e.g. 5.0% below purchase price).
-4. **Pre-Trade Validation:**
-   - Asserts $\text{Quantity} \ge 1$.
-   - Computes $\text{Total Order Cost} = \text{Quantity} \times \text{Live Price}$.
-   - Validates that $\text{Available Virtual Cash} \ge \text{Total Order Cost}$.
-5. **Atomic Database Execution (ACID Transaction):**
-   ```sql
-   BEGIN TRANSACTION;
-   -- 1. Deduct cash
-   UPDATE accounts SET balance = balance - :total_cost WHERE id = :user_id;
-   -- 2. Upsert position (recalculate weighted average price if already held)
-   INSERT INTO positions (symbol, company_name, quantity, average_buy_price, stop_loss_price, stop_loss_percent, currency)
-   VALUES (:sym, :name, :qty, :price, :sl_price, :sl_pct, :curr)
-   ON CONFLICT (symbol) DO UPDATE SET
-       quantity = positions.quantity + EXCLUDED.quantity,
-       average_buy_price = ((positions.quantity * positions.average_buy_price) + (EXCLUDED.quantity * EXCLUDED.average_buy_price)) / (positions.quantity + EXCLUDED.quantity),
-       stop_loss_price = COALESCE(EXCLUDED.stop_loss_price, positions.stop_loss_price),
-       stop_loss_percent = COALESCE(EXCLUDED.stop_loss_percent, positions.stop_loss_percent),
-       updated_at = CURRENT_TIMESTAMP;
-   -- 3. Log trade ledger
-   INSERT INTO trades (symbol, company_name, trade_type, quantity, price, total_amount, realised_pnl, reason, currency)
-   VALUES (:sym, :name, 'BUY', :qty, :price, :total_cost, 0.00, 'MANUAL_BUY', :curr);
-   COMMIT;
-   ```
+## 6. Core Application & Trading Flows
+
+### 6.1 Dashboard (`index.php` / `dashboard.php`)
+- Displays 5 top KPI cards for the logged-in user: Available Virtual Cash, Portfolio Market Value, Unrealised P&L, Realised P&L, and Overall Net P&L (% return).
+- Provides Live Stock Market Search (`api/stock_price.php` via `assets/js/app.js`), quick symbol chips, Open Virtual Positions table with Sell shortcuts, and Recent Virtual Trades (latest 10).
+- Supports topbar **Reset Balance** simulation reset via POST (`reset_simulation()`).
+
+### 6.2 Portfolio, Summary, Equity Growth & Stock Outlook (`portfolio.php`)
+Serves as the central hub for the user's portfolio performance and open positions:
+1. **Period Filters & CSV Export:** Filter Overall Portfolio Summary by `All Time`, `Today`, `Last 7 Days`, `Last 30 Days`, or `Custom` date range, and export CSV via `api/stock_analysis.php?action=export_csv`.
+2. **A. Overall Portfolio Summary (12 Metrics):** Initial Virtual Balance, Available Virtual Cash, Invested in Open Holdings, Open Positions Market Value, Current Total Portfolio Equity, Realised P&L, Unrealised P&L, Total P&L, Overall Return %, Completed Trades Win/Loss & Win Rate, Best-Performing Stock, and Worst-Performing Stock (`get_portfolio_analysis_summary()`).
+3. **Current Holdings & Stop-Loss Modal:** Table of all open positions with original currency & converted INR values, plus a synchronized Stop-Loss % / Fixed Price editor modal (`update_position_stop_loss()`, logged to `stock_activity_logs`).
+4. **B. Portfolio Performance & Equity Growth:** Records daily `portfolio_snapshots` per user (`record_daily_portfolio_snapshot()`), plots the 30-day Equity Curve via `Chart.js`, and ranks open holdings by Unrealised Return %.
+5. **C. Stock Outlook: Technical Signal Assessment:** Individual portfolio stock selector (`#outlookStockSelector`, populated with the user's held and traded symbols) querying `api/stock_analysis.php?action=history&period=30d` to display Trend Signal badge, 20-Day SMA, 50-Day SMA, 14-Period RSI, 30-Day Price Change %, Historical Volatility, INR Assessment Rationale, and educational disclaimers.
+
+### 6.3 Virtual Buy Order Flow (`buy.php`)
+1. User looks up any supported NSE/BSE or international ticker via `api/stock_price.php`.
+2. Enters share quantity and optional Stop-Loss (`%` drop or exact INR trigger price — kept synchronized in `assets/js/app.js`).
+3. `execute_buy_stock()` fetches live market price converted to INR, checks `accounts.balance >= total_cost`, wraps balance deduction, `positions` upsert (weighted-average cost recalculation), `trades` insert (`MANUAL_BUY`), and `stock_activity_logs` append inside a PDO transaction.
+
+### 6.4 Virtual Sell Order Flow (`sell.php`)
+1. Lists only the active user's open positions (`get_open_positions($userId)`).
+2. `execute_sell_stock()` verifies held shares `>= requested quantity`, computes gross proceeds and realised P&L (`(sell_price_inr - avg_buy_price_inr) * qty`), credits virtual cash, decrements/deletes the open position row, logs `MANUAL_SELL` in `trades`, and appends to `stock_activity_logs`.
+
+### 6.5 Trade Ledger & Audit History (`trade_history.php`)
+- Displays lifetime stats (Total Transactions, Volume Bought, Proceeds Realised, Net Lifetime Realised P&L) and a filterable audit table (`ALL`, `BUY`, `SELL`, `STOP_LOSS`) scoped to `user_id`.
+- Shows both INR execution values and original currency execution details where applicable.
+
+### 6.6 Market-Wide Stock Analysis & AI Stock Verdict (`stock_analysis.php` / `analysis.php`)
+Dedicated exclusively to researching **any** listed company worldwide (owned or unowned) with zero portfolio summary duplication:
+1. **Company Name / Symbol Search:** `researchQueryInput` supports company names (e.g., `"Reliance Industries"`, `"Infosys"`, `"NVIDIA"`) and tickers via `api/stock_analysis.php?action=search` -> `stock_data.py --search`.
+2. **Comprehensive Analysis Pipeline (`api/stock_analysis.php?action=research` -> `includes/stock_research.php` -> `stock_data.py --research`):**
+   - **A. Company Overview:** Company name, ticker, exchange, sector/industry, business description, INR price & FX metadata, market cap, day high/low, 52-week high/low, volume, previous close, and daily change.
+   - **B. Interactive Multi-Timeframe Chart (`1d`, `7d`, `1m`, `3m`, `6m`, `1y`, `5y`):** `Chart.js` price plot with toggleable `SMA 20`, `SMA 50`, `SMA 200`, `EMA 20`, and `Bollinger Bands`.
+   - **C. Technical Analysis:** `SMA 20`, `SMA 50`, `SMA 200`, `EMA 20`, `RSI (14)`, `MACD (12,26,9)`, `Bollinger Bands (20,2)`, and annualized `Historical Volatility` with plain-English signal interpretations (`Bullish` / `Bearish` / `Neutral`).
+   - **D. Company Financials:** Revenue, Net Income, EPS, P/E Ratio, Debt-to-Equity, Profit Margins, Dividend info, and Annual/Quarterly trends converted to INR (displaying `Unavailable` instead of fabricated data when missing).
+   - **E. Latest News:** Real Yahoo Finance headlines retrieved via `yf.Search(symbol, news_count=8).news` with publisher, timestamp, and external link.
+   - **F. AI Stock Verdict (`research_generate_ai_verdict()`):** Transparent rule-based educational assessment returning `STRONG BUY`, `BUY`, `HOLD`, `AVOID`, or `STRONG AVOID`, grouped verdict (`BUY` / `HOLD` / `AVOID`), Reasoning, Positive/Negative Factors, Risk Level (`Low` / `Medium` / `High`), Short/Long-Term Outlooks, and Data Limitations without ever placing automatic orders.
+
+### 6.7 Trading Performance & Intelligence (`performance.php` / `stock_performance.php`)
+Managed by `includes/performance_engine.php`:
+- **Overview (`performance.php`):** Summarizes every stock the active user has held or traded (`perf_get_all_user_stocks_summary()`), showing Qty Bought/Sold, Avg Buy Price, Realised & Unrealised P&L, Buy/Sell/Stop-Loss counts, and objective overall score `/10`.
+- **Individual Stock Report (`stock_performance.php`):**
+  - Displays Stock Overview metrics and complete chronological Activity Timeline reconstructed from `trades` and `stock_activity_logs` (buys, manual sells, stop-loss creations/modifications/removals, and automated stop-loss triggers).
+  - Clicking **Generate Performance Summary** (`?summary=1`, strictly read-only) produces:
+    - **A. What You Did** (decisions, entries/exits, holding duration, stop-loss actions, P&L)
+    - **B. What You Should Have Done** (strict separation of information available at trade time vs. hindsight Yahoo Finance price action)
+    - **C. Performance Evaluation (`/10`)** across 5 criteria (2 pts each): *Entry Timing*, *Exit Timing*, *Stop-Loss Management*, *Risk Management*, and *Overall Trading Discipline* (marks unavailable criteria cleanly instead of guessing)
+    - **D. Improvement Suggestions** (strengths, mistakes, and actionable risk guidance)
+
+### 6.8 Automated Stop-Loss Monitor Daemon (`monitor_stop_loss.py`)
+1. Started via `python python/monitor_stop_loss.py` (optional `--interval`, `--mock`, `--once`).
+2. Queries `api/execute_stop_loss.php --get-symbols` to discover open positions with `stop_loss_price > 0`.
+3. Fetches live prices in INR, invokes `api/execute_stop_loss.php` when `live_price <= stop_loss_price`, locks positions inside a transaction to prevent duplicate execution, executes `STOP_LOSS_TRIGGERED` sales, logs activity, and updates `monitor_status` + `monitor_heartbeat.json`.
+
+### 6.9 Simulation Reset Flow
+- Triggered from the topbar **Reset Balance** button (`confirmResetSimulation()` in `assets/js/app.js`).
+- `reset_simulation()` scopes strictly to `$userId`: deletes that user's `positions`, `trades`, `portfolio_snapshots`, and `stock_activity_logs`, and restores `accounts.balance = initial_balance`.
 
 ---
 
-### 5.4 Portfolio & Manual Sell Flow (`portfolio.php` / `sell.php`)
-1. **Holdings Review:** Displays all open stocks, current price, purchase price, unrealised P&L, and stop-loss targets.
-2. **Stop-Loss Editing:** Users can update their stop-loss threshold at any time from the portfolio table.
-3. **Manual Sell Initiation:** User selects **"Sell"** on a holding.
-4. **Order Execution:**
-   - Validates user holds sufficient shares: $\text{Requested Quantity} \le \text{Open Quantity}$.
-   - Fetches live market execution price from Yahoo Finance.
-   - Computes:
-     $$\text{Gross Sale Proceeds} = \text{Quantity} \times \text{Current Price}$$
-     $$\text{Cost Basis} = \text{Quantity} \times \text{Average Buy Price}$$
-     $$\text{Realised P&L} = \text{Gross Sale Proceeds} - \text{Cost Basis}$$
-5. **Database Transaction:**
-   - Credits $\text{Gross Sale Proceeds}$ back to `accounts.balance`.
-   - Decrements `positions.quantity`. If $\text{Quantity Remaining} = 0$, deletes row from `positions`.
-   - Records transaction in `trades` table with `trade_type = 'SELL'`, `realised_pnl`, and `reason = 'MANUAL_SELL'`.
-
----
-
-### 5.5 Background Automated Stop-Loss Monitor (`monitor_stop_loss.py`)
-1. **Daemon Startup:** The monitor runs continuously via CLI:
-   ```bash
-   python python/monitor_stop_loss.py --interval 30
-   ```
-2. **Heartbeat Publishing:** Every loop iteration writes a timestamped status update into `monitor_heartbeat.json` and `monitor_status` database table.
-3. **Position Inspection:** Scans active positions having `stop_loss_price IS NOT NULL`.
-4. **Market Verification:**
-   - Queries Yahoo Finance for real-time market prices of active tickers.
-   - Compares:
-     $$\text{Is } \text{Market Price} \le \text{Configured Stop-Loss Price} ?$$
-5. **Trigger Execution:**
-   - If threshold is breached, the daemon calls `api/execute_stop_loss.php` (or CLI execution).
-   - Executes simulated market order liquidation.
-   - Returns proceeds to virtual cash balance.
-   - Tags the audit ledger with `reason = 'STOP_LOSS_TRIGGERED'`.
-   - Dispatches console alert and updates UI alert status.
-
----
-
-### 5.6 Trade Ledger & Audit History Flow (`trade_history.php`)
-1. **Immutable Audit Ledger:** Every executed BUY, SELL, or STOP_LOSS event is recorded permanently in `trades`.
-2. **Filtering Options:** Filter by `ALL`, `BUY`, `SELL`, or `STOP_LOSS`.
-3. **Cumulative Metrics:**
-   - Total Trades Executed.
-   - Total Volume Capital Deployed.
-   - Total Gross Proceeds Returned.
-   - Lifetime Realised P&L (Total Net Profit/Loss locked in).
-
----
-
-### 5.7 Simulation Reset Flow
-1. **Purpose:** Allows the user to reset their paper-trading portfolio to the pristine initial state.
-2. **Execution:**
-   - Truncates / clears `positions` table.
-   - Truncates / clears `trades` table.
-   - Resets `accounts.balance` to initial capital (₹100,000.00).
-   - Clears `price_cache`.
-3. **Confirmation:** Requires explicit user confirmation via modal dialog before resetting data.
-
----
-
-## 6. Database Schema & Entity Relationship (ER) Flow
+## 7. Database Schema & Entity Relationship (ER) Model
 
 ```mermaid
 erDiagram
-    USERS ||--|| ACCOUNTS : "provisions"
-    USERS ||--o{ POSITIONS : "owns"
+    USERS ||--|| ACCOUNTS : "owns balance"
+    USERS ||--o{ POSITIONS : "holds"
     USERS ||--o{ TRADES : "executes"
-    
+    USERS ||--o{ PORTFOLIO_SNAPSHOTS : "tracks daily equity"
+    USERS ||--o{ STOCK_ACTIVITY_LOGS : "audits actions"
+    USERS ||--o{ REMEMBER_TOKENS : "persists sessions"
+
     USERS {
-        int id PK
-        string username
-        string email
+        int user_id PK
+        string full_name
+        string email UK
         string password_hash
-        timestamp created_at
+        boolean is_verified
+        string verification_token_hash
+        timestamp verification_expiry
+        string reset_token_hash
+        timestamp reset_expiry
+    }
+
+    PENDING_REGISTRATIONS {
+        int id PK
+        string email UK
+        string full_name
+        string password_hash
+        string otp_hash
+        timestamp otp_expiry
     }
 
     ACCOUNTS {
         int id PK
-        numeric balance "Virtual cash (default 100000.00)"
-        numeric initial_balance "Starting capital benchmark"
-        string currency "INR or USD"
-        timestamp updated_at
+        int user_id
+        numeric balance
+        numeric initial_balance
+        string currency
     }
 
     POSITIONS {
         int id PK
-        string symbol UK "e.g. RELIANCE.NS, AAPL"
-        string company_name
-        int quantity "Shares currently held"
-        numeric average_buy_price "Weighted average cost"
-        numeric stop_loss_price "Trigger price"
-        numeric stop_loss_percent "% below buy price"
-        string currency
-        timestamp updated_at
+        int user_id
+        string symbol
+        int quantity
+        numeric average_buy_price
+        numeric stop_loss_price
+        numeric stop_loss_percent
+        string original_currency
+        numeric original_average_buy_price
+        numeric exchange_rate
     }
 
     TRADES {
         int id PK
+        int user_id
         string symbol
-        string company_name
-        string trade_type "BUY or SELL"
+        string trade_type
         int quantity
-        numeric price "Execution price"
-        numeric total_amount "Total cash value"
-        numeric realised_pnl "Profit/Loss locked in"
-        string reason "MANUAL, STOP_LOSS_TRIGGERED"
+        numeric price
+        numeric total_amount
+        numeric realised_pnl
+        string reason
+        string original_currency
+        numeric original_price
+        numeric exchange_rate
+        numeric converted_price
         timestamp created_at
+    }
+
+    STOCK_ACTIVITY_LOGS {
+        int id PK
+        int user_id
+        string symbol
+        string event_type
+        int quantity
+        numeric price
+        numeric stop_loss_price
+        numeric stop_loss_percent
+        text details
+    }
+
+    EXCHANGE_RATES {
+        string base_currency PK
+        string target_currency PK
+        numeric rate
+        string source
+        timestamp expires_at
     }
 
     PRICE_CACHE {
         string symbol PK
-        string company_name
         numeric price
-        string currency
+        string original_currency
+        numeric exchange_rate
         timestamp last_updated
     }
 
@@ -410,171 +339,89 @@ erDiagram
 
 ---
 
-## 7. Sequence Diagrams
+## 8. Sequence Diagrams
 
-### Sequence 1: User Login & Session Establishment
+### Sequence 1: OTP Signup & Login
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor User as Trader (Browser)
-    participant UI as Login Page (login.php)
-    participant Auth as Auth Controller
+    actor User as Trader
+    participant Signup as signup.php
+    participant Auth as includes/auth.php
+    participant Mail as PHPMailer (Gmail SMTP)
+    participant Verify as verify_email.php
     participant DB as PostgreSQL / SQLite
-    participant Session as PHP Session Store
 
-    User->>UI: Enter Email & Password
-    UI->>Auth: POST /login.php (credentials, csrf_token)
-    Auth->>Auth: Verify CSRF token
-    Auth->>DB: SELECT * FROM users WHERE email = :email
-    DB-->>Auth: Return user record (hash, id, username)
-    Auth->>Auth: password_verify(password, hash)
-    
-    alt Invalid Password / User Not Found
-        Auth-->>UI: Redirect with error: "Invalid credentials"
-        UI-->>User: Show red alert banner
-    else Valid Credentials
-        Auth->>Session: session_regenerate_id(true)
-        Auth->>Session: Store user_id, username, permissions
-        Auth->>DB: UPDATE users SET last_login = NOW() WHERE id = :id
-        Auth-->>UI: 302 Redirect to index.php
-        UI-->>User: Render Dashboard with user greeting
-    end
+    User->>Signup: Submit Name, Email, Strong Password
+    Signup->>Auth: auth_register()
+    Auth->>DB: UPSERT pending_registrations (otp_hash, 15m expiry)
+    Auth->>Mail: Send 6-digit OTP email
+    Mail-->>User: OTP Delivered to Inbox
+    User->>Verify: Enter 6-digit OTP
+    Verify->>Auth: auth_verify_otp()
+    Auth->>DB: INSERT INTO users (is_verified=true) & accounts (₹100,000)
+    Auth->>DB: DELETE pending_registrations
+    Verify-->>User: Verified -> Redirect/Link to login.php
 ```
 
----
-
-### Sequence 2: Stock Analysis & Technical Indicator Computation
+### Sequence 2: International Stock Purchase in INR
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor User as Trader (Browser)
+    actor User as Trader
+    participant Buy as buy.php
+    participant Fn as includes/functions.php
+    participant Py as python/stock_data.py
+    participant FX as exchange_rates / open.er-api
+    participant DB as PostgreSQL / SQLite
+
+    User->>Buy: Check Quote & Buy MSFT (Qty 1, SL 5%)
+    Buy->>Fn: get_stock_quote('MSFT') -> USD price
+    Fn->>Py: Fetch live quote from Yahoo Finance
+    Py-->>Fn: Price + currency metadata (USD)
+    Fn->>FX: get_exchange_rate_to_inr('USD')
+    FX-->>Fn: Rate (e.g., ₹92.95/USD)
+    Fn->>DB: BEGIN -> Deduct INR cost from accounts -> Upsert positions -> Insert trades -> Log activity -> COMMIT
+    Buy-->>User: Confirm Purchase with INR Cost & FX Breakdown
+```
+
+### Sequence 3: Market-Wide Research (`stock_analysis.php`)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as Trader
     participant Page as stock_analysis.php
     participant API as api/stock_analysis.php
+    participant Res as includes/stock_research.php
     participant Py as python/stock_data.py
-    participant YF as Yahoo Finance Cloud
+    participant YF as Yahoo Finance
 
-    User->>Page: Type Symbol (e.g. RELIANCE.NS) & Submit
-    Page->>API: AJAX GET /api/stock_analysis.php?symbol=RELIANCE.NS
-    API->>Py: exec(python stock_data.py --analysis RELIANCE.NS)
-    Py->>YF: yfinance.Ticker('RELIANCE.NS').history(period='1y')
-    YF-->>Py: Return 1-Year Daily OHLCV Bars
-    Py->>Py: Compute RSI(14), MACD(12,26,9), SMA(20,50,200), EMA
-    Py->>Py: Compute Support/Resistance, Valuation & Sentiment
-    Py-->>API: Emit Structured JSON
-    API-->>Page: Return JSON payload
-    Page->>Page: Chart.js renders price & indicator charts
-    Page-->>User: Display Technical Gauges & Quantitative Verdict
+    User->>Page: Search "Reliance Industries" or "NVDA"
+    Page->>API: GET ?action=search&q=...
+    API->>Py: stock_data.py --search
+    Py-->>Page: Ranked equities list
+    User->>Page: Select Symbol + Timeframe (1d..5y)
+    Page->>API: GET ?action=research&symbol=...&period=1y
+    API->>Res: research_get_stock_analysis()
+    Res->>Py: stock_data.py --research --period 1y
+    Py->>YF: Ticker info, history, statements, yf.Search news
+    Py-->>Res: Raw multi-currency JSON
+    Res->>Res: Convert to INR + interpret technicals + compute AI Stock Verdict
+    Res-->>Page: Full JSON (Overview, Chart, 8 Technicals, Financials, News, Verdict)
 ```
 
 ---
 
-### Sequence 3: Virtual Buy Order with Stop-Loss Configuration
+## 9. Failure Handling & Offline Resilience
 
-```mermaid
-sequenceDiagram
-    autonumber
-    actor User as Trader (Browser)
-    participant Buy as buy.php
-    participant DB as PostgreSQL / SQLite
-    participant Py as python/stock_data.py
-    participant YF as Yahoo Finance Cloud
-
-    User->>Buy: Input Symbol 'TCS.NS' & Qty 5
-    Buy->>Py: Fetch live market price
-    Py->>YF: yf.Ticker('TCS.NS').fast_info['last_price']
-    YF-->>Py: Live Price = ₹3,500.00
-    Py-->>Buy: Quote = ₹3,500.00
-    User->>Buy: Set Stop-Loss = 5% (₹3,325.00) & Click Submit
-    
-    Buy->>DB: BEGIN TRANSACTION
-    Buy->>DB: SELECT balance FROM accounts WHERE id = 1 FOR UPDATE
-    DB-->>Buy: Balance = ₹100,000.00
-    Note over Buy: Total Cost = 5 * ₹3,500 = ₹17,500.00<br/>Balance >= Total Cost? YES
-    
-    Buy->>DB: UPDATE accounts SET balance = balance - 17500.00
-    Buy->>DB: UPSERT INTO positions (symbol, qty=5, avg_price=3500.00, sl=3325.00)
-    Buy->>DB: INSERT INTO trades (type='BUY', qty=5, price=3500.00, total=17500.00)
-    Buy->>DB: COMMIT TRANSACTION
-    
-    Buy-->>User: Display Success Notice: "Bought 5 shares of TCS.NS"
-```
-
----
-
-### Sequence 4: 24/7 Automated Stop-Loss Trigger & Execution
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant Daemon as monitor_stop_loss.py
-    participant YF as Yahoo Finance Cloud
-    participant API as api/execute_stop_loss.php
-    participant DB as PostgreSQL / SQLite
-    participant Client as User Browser Dashboard
-
-    loop Every 30 Seconds
-        Daemon->>DB: SELECT * FROM positions WHERE stop_loss_price IS NOT NULL
-        DB-->>Daemon: Open position: TCS.NS (Qty: 5, SL: ₹3,325.00)
-        Daemon->>YF: Fetch real-time price for TCS.NS
-        YF-->>Daemon: Real-time price dropped to ₹3,310.00!
-        
-        Note over Daemon: Trigger Condition Met: ₹3,310.00 <= ₹3,325.00
-        
-        Daemon->>API: POST /api/execute_stop_loss.php (TCS.NS, trigger_price=3310.00)
-        API->>DB: BEGIN TRANSACTION
-        API->>DB: UPDATE accounts SET balance = balance + (5 * 3310.00)
-        API->>DB: DELETE FROM positions WHERE symbol = 'TCS.NS'
-        API->>DB: INSERT INTO trades (type='SELL', qty=5, price=3310.00, reason='STOP_LOSS_TRIGGERED')
-        API->>DB: COMMIT TRANSACTION
-        API-->>Daemon: HTTP 200 OK (Executed)
-        
-        Daemon->>Daemon: Update monitor_heartbeat.json (Last Triggered: TCS.NS)
-    end
-    
-    Client->>API: Periodic status poll / page refresh
-    API-->>Client: Returns updated cash balance & trade notification
-    Client-->>Client: Show Badge: "Stop-Loss Executed for TCS.NS at ₹3,310.00"
-```
-
----
-
-### Sequence 5: Secure User Logout & Cleanup
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor User as Trader (Browser)
-    participant Header as Shared Navigation (header.php)
-    participant Logout as Logout Handler (logout.php)
-    participant Session as Server Session Manager
-    participant Login as Login Page (login.php)
-
-    User->>Header: Click "Logout" Link
-    Header->>Logout: GET /logout.php
-    Logout->>Logout: Verify Active Session Exists
-    Logout->>Session: $_SESSION = [] (Clear memory array)
-    Logout->>Logout: setcookie(session_name(), '', time() - 3600, path, domain, secure, httponly)
-    Logout->>Session: session_destroy() (Purge server-side session file)
-    Logout-->>Login: 302 Redirect to /login.php?status=logged_out
-    Login-->>User: Display Login Form with banner: "You have successfully logged out."
-```
-
----
-
-## 8. Failure Handling & Offline Resilience
-
-| Failure Scenario | Automatic System Reaction |
+| Failure Scenario | System Behaviour |
 |---|---|
-| **PostgreSQL Service Offline** | Seamlessly activates local SQLite storage fallback (`database/simulator.sqlite`). Displays warning banner in UI without crashing user trades. |
-| **Yahoo Finance Network Timeout** | Falls back to cached pricing in `price_cache` table. Shows *"Price cached from [timestamp]"* badge in UI. |
-| **Stop-Loss Daemon Terminated** | System header displays `🔴 Monitor Inactive` pill. Prevents false assumption of active protection. |
-| **Insufficient Virtual Funds** | Atomically rejects order before database commitment. No negative balances permitted (`CHECK (balance >= 0)`). |
-| **Invalid Ticker Symbol** | Python validation detects unknown symbol from Yahoo Finance and gracefully returns descriptive error without throwing unhandled exceptions. |
-| **Session Invalidation / Expiry** | Expired sessions are intercepted by the `auth_check` middleware and redirected to `login.php` with state preservation. |
-
----
-
-*Document compiled automatically for the StockPulse Automated System.*  
-*Maintained under version control.*
+| **PostgreSQL Offline** | `config/database.php` detects PDO failure and automatically switches to SQLite (`database/simulator.sqlite`), initializing all schema tables and displaying a status banner without halting trading. |
+| **Yahoo Finance Unreachable / Rate-Limited** | Falls back to recent `price_cache` quotes and marks responses `is_cached: true`, or returns structured JSON errors without crashing pages. |
+| **FX Rate Unavailable for Currency** | Rejects conversion cleanly (`exchange rate unavailable`) rather than displaying swapped currency symbols or hardcoded numbers. |
+| **Stop-Loss Daemon Stopped** | Header status pill switches to `Monitor Inactive` (`#monitorStatusPill`) once heartbeat expires (`> 90s`). |
+| **Duplicate Stop-Loss Trigger** | `evaluate_stop_losses()` wraps each open position inside a transaction (`SELECT ... FOR UPDATE` on PostgreSQL) and re-checks remaining quantity before selling. |
+| **Brute-Force Login Attempts** | `login_attempts` blocks further logins from that IP/email for 15 minutes after 5 failed attempts. |
